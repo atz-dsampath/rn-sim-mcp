@@ -7,6 +7,8 @@
  */
 
 import { UpstreamClient } from '../src/jsonrpc.mjs';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -70,6 +72,56 @@ const unknown = await client.callTool('does_not_exist', {});
 check('an unknown tool is an error', unknown?.isError === true);
 
 await client.close();
+
+/**
+ * Closing stdin is the primary shutdown signal for an MCP stdio server: the client closes the stream
+ * and expects the server to exit. Anything still pending keeps the event loop alive, so a server that
+ * does not act on the close outlives its client. In real use that orphans the spawned upstreams on
+ * every disconnect.
+ *
+ * Reproduced here without upstreams by pointing Metro at a socket that accepts and then never answers,
+ * leaving a request in flight. The server should drain on its own bounded deadline and exit, rather
+ * than waiting out the request.
+ */
+console.log('\nshutdown');
+
+const blackhole = createServer(() => {
+  // Accept the connection and never respond, so the in-flight fetch cannot settle on its own.
+});
+await new Promise((resolve) => blackhole.listen(8139, '127.0.0.1', resolve));
+
+const shutdownChild = spawn(process.execPath, [entry], {
+  stdio: ['pipe', 'pipe', 'ignore'],
+  env: { ...process.env, RN_SIM_MCP_NO_UPSTREAM: '1', METRO_URL: 'http://127.0.0.1:8139' },
+});
+
+const frame = (id, method, params) => `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`;
+shutdownChild.stdin.write(
+  frame(1, 'initialize', {
+    protocolVersion: '2025-06-18',
+    capabilities: {},
+    clientInfo: { name: 'contract', version: '1' },
+  }),
+);
+await new Promise((resolve) => shutdownChild.stdout.once('data', resolve));
+
+shutdownChild.stdin.write(frame(2, 'tools/call', { name: 'rn_debug_targets', arguments: {} }));
+await new Promise((resolve) => setTimeout(resolve, 500));
+
+const closedAt = Date.now();
+shutdownChild.stdin.end();
+const exitedIn = await Promise.race([
+  new Promise((resolve) => shutdownChild.on('exit', () => resolve(Date.now() - closedAt))),
+  new Promise((resolve) => setTimeout(() => resolve(null), 15_000)),
+]);
+if (exitedIn === null) shutdownChild.kill('SIGKILL');
+blackhole.close();
+
+check(
+  'exits on its drain deadline when stdin closes with a request in flight',
+  exitedIn !== null,
+  'still running after 15s, so it would outlive its client and orphan the upstreams',
+);
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
 process.exit(failures ? 1 : 0);

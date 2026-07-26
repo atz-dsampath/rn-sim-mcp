@@ -16,15 +16,16 @@ import { NAME, VERSION } from './meta.mjs';
 
 const PROTOCOL_VERSION = '2025-06-18';
 const FALLBACK_PROTOCOL_VERSION = '2024-11-05';
+const DRAIN_TIMEOUT_MS = 10_000;
 
 function writeFrame(stream, message) {
   stream.write(`${JSON.stringify(message)}\n`);
 }
 
 /**
- * @param {{ name: string, version: string, listTools: () => Promise<object[]>, callTool: (name: string, args: object) => Promise<object> }} options
+ * @param {{ name: string, version: string, listTools: () => Promise<object[]>, callTool: (name: string, args: object) => Promise<object>, onShutdown?: () => Promise<void> }} options
  */
-export function serveStdio({ name, version, listTools, callTool }) {
+export function serveStdio({ name, version, listTools, callTool, onShutdown }) {
   const reply = (id, result) => writeFrame(process.stdout, { jsonrpc: '2.0', id, result });
   const replyError = (id, code, message) => writeFrame(process.stdout, { jsonrpc: '2.0', id, error: { code, message } });
 
@@ -41,6 +42,8 @@ export function serveStdio({ name, version, listTools, callTool }) {
   };
 
   const rl = createInterface({ input: process.stdin });
+  const inFlight = new Set();
+
   rl.on('line', async (line) => {
     const trimmed = line.trim();
     if (!trimmed) return;
@@ -61,12 +64,47 @@ export function serveStdio({ name, version, listTools, callTool }) {
       return;
     }
 
-    try {
-      reply(message.id, await handler(message.params));
-    } catch (error) {
-      replyError(message.id, -32603, error.message ?? String(error));
-    }
+    const settled = (async () => {
+      try {
+        reply(message.id, await handler(message.params));
+      } catch (error) {
+        replyError(message.id, -32603, error.message ?? String(error));
+      }
+    })();
+
+    inFlight.add(settled);
+    await settled;
+    inFlight.delete(settled);
   });
+
+  // The stdio transport makes closing stdin the primary shutdown signal: the
+  // client closes the stream and waits for the server to exit before it
+  // escalates to SIGTERM. Spawned upstream children keep this process's event
+  // loop alive, so without an explicit exit the server outlives its client and
+  // orphans those children.
+  //
+  // Requests already running are drained first, bounded by DRAIN_TIMEOUT_MS so
+  // a wedged upstream cannot hold shutdown open forever. That bound matters
+  // most for the signal path, where a build or test tool may still be running.
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    try {
+      if (inFlight.size > 0) {
+        await Promise.race([
+          Promise.allSettled([...inFlight]),
+          new Promise((resolve) => setTimeout(resolve, DRAIN_TIMEOUT_MS)),
+        ]);
+      }
+      await onShutdown?.();
+    } finally {
+      process.exit(0);
+    }
+  };
+
+  rl.on('close', stop);
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, stop);
 }
 
 /**

@@ -272,11 +272,5 @@ serveStdio({
       return failure(error.message, connectionHelp(error.message));
     }
   },
+  onShutdown: shutdown,
 });
-
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, async () => {
-    await shutdown();
-    process.exit(0);
-  });
-}
