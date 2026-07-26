@@ -1,0 +1,85 @@
+name: Bug report
+description: Something behaves differently than documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file this. The version fields below are the ones that
+        actually narrow a bug down, so please fill them in even if they feel irrelevant.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you got instead.
+      placeholder: |
+        I called rn_component_tree and expected the components on screen.
+        Instead it returned ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Tool output or error
+      description: Paste the full response, including the `help:` line if there was one.
+      render: text
+    validations:
+      required: false
+
+  - type: dropdown
+    id: metro
+    attributes:
+      label: Was the app attached to Metro?
+      description: Run the `rn_debug_targets` tool to check. This is the single most common cause of `rn_` tool failures.
+      options:
+        - 'Yes, rn_debug_targets listed at least one target'
+        - 'No, rn_debug_targets listed zero targets'
+        - 'Not applicable, this is not an rn_ tool'
+        - 'I did not check'
+    validations:
+      required: true
+
+  - type: input
+    id: rn-version
+    attributes:
+      label: React Native version
+      placeholder: '0.81.6'
+    validations:
+      required: true
+
+  - type: input
+    id: node-version
+    attributes:
+      label: Node version
+      description: Output of `node --version`. Must be 22 or newer.
+      placeholder: 'v22.11.0'
+    validations:
+      required: true
+
+  - type: input
+    id: xcode-version
+    attributes:
+      label: Xcode version
+      description: Output of `xcodebuild -version`.
+      placeholder: '16.2'
+    validations:
+      required: false
+
+  - type: input
+    id: package-version
+    attributes:
+      label: rn-sim-mcp version
+      placeholder: '0.1.0'
+    validations:
+      required: true
+
+  - type: input
+    id: client
+    attributes:
+      label: MCP client
+      description: What is launching the server.
+      placeholder: 'Claude Code, VS Code, Cursor, ...'
+    validations:
+      required: false

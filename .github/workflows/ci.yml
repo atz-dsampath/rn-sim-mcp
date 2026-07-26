@@ -1,0 +1,25 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  contract:
+    # The contract test needs neither Xcode nor a simulator, so it runs on the cheap runner.
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Syntax check every module
+        run: find src scripts -name '*.mjs' -print0 | xargs -0 -n1 node --check
+      - name: MCP protocol contract
+        run: npm test
+      - name: Package contents
+        run: npm pack --dry-run

@@ -1,0 +1,51 @@
+{
+  "name": "rn-sim-mcp",
+  "version": "0.1.0",
+  "description": "MCP server for React Native iOS simulator work. Composes XcodeBuildMCP and ios-simulator-mcp behind one curated tool surface, and adds the React component tree, resolved styles and layout audit tools neither of them has.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "react-native",
+    "ios",
+    "simulator",
+    "xcode",
+    "simctl",
+    "metro",
+    "devtools",
+    "agent"
+  ],
+  "license": "MIT",
+  "author": "Dheeraj",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/atz-dsampath/rn-sim-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/atz-dsampath/rn-sim-mcp/issues"
+  },
+  "homepage": "https://github.com/atz-dsampath/rn-sim-mcp#readme",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "os": [
+    "darwin"
+  ],
+  "bin": {
+    "rn-sim-mcp": "./src/index.mjs"
+  },
+  "main": "./src/index.mjs",
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node src/index.mjs",
+    "test": "node scripts/contract.mjs && node scripts/cdp-timeout.mjs",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

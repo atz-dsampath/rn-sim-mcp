@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or idea
+    url: https://github.com/atz-dsampath/rn-sim-mcp/discussions
+    about: Usage questions and open-ended ideas are welcome here. No such thing as too basic.
+  - name: Report a security vulnerability
+    url: https://github.com/atz-dsampath/rn-sim-mcp/security/advisories/new
+    about: Please report privately rather than in a public issue.

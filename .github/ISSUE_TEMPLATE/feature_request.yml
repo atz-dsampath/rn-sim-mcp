@@ -1,0 +1,47 @@
+name: Feature request
+description: Suggest a tool, an option, or a change in behaviour
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ideas are welcome, including half-formed ones. If you are not sure whether something fits,
+        a [discussion](https://github.com/atz-dsampath/rn-sim-mcp/discussions) is a fine place to start instead.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The task, rather than the solution. This often changes what the right answer looks like.
+      placeholder: |
+        I want the agent to be able to tell whether a list is scrolled to the bottom, so it can ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What did you have in mind?
+      description: A new tool, a new argument on an existing one, different output, or something else.
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What are you doing instead today?
+      description: Workarounds are useful signal about how much this matters.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: help
+    attributes:
+      label: Would you be up for implementing it?
+      description: Entirely optional, and a no is a perfectly good answer.
+      options:
+        - 'Yes, with some pointers on where to start'
+        - 'Yes'
+        - 'No, just suggesting'
+    validations:
+      required: false
