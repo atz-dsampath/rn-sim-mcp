@@ -19,6 +19,10 @@ import { NAME, VERSION } from './meta.mjs';
 const DEFAULT_LIST_LIMIT = 50;
 const NO_METRO_HELP = 'Start Metro with `npx react-native start`, or set METRO_URL if it runs on another port';
 const NO_APP_HELP = 'Launch the app, then run rn_debug_targets to confirm it is attached to Metro';
+const DEV_BUILD_HELP = 'The fiber walk needs a dev build. Rebuild in Debug and attach it to Metro';
+const NOT_RENDERED_HELP = 'The app is attached but has not rendered. Reload it, then run this again';
+const UNSUPPORTED_HELP =
+  'This React version moved the internals the fiber walk reads. Report your React and React Native versions at https://github.com/atz-dsampath/rn-sim-mcp/issues/4';
 
 /**
  * The two failure modes look identical to a caller but have different fixes, so the help has to tell
@@ -28,6 +32,17 @@ function connectionHelp(message = '') {
   if (/No Metro dev server reachable|Metro at .* responded/.test(message)) return NO_METRO_HELP;
   if (/Metro|app is connected/.test(message)) return NO_APP_HELP;
   return undefined;
+}
+
+/**
+ * The fiber walk fails for reasons the connection help cannot name, and each one has a different fix.
+ * Takes either a walk result or the Error thrown from one.
+ */
+function inspectionHelp({ code, error, message } = {}) {
+  if (code === 'unsupported_react_internals') return UNSUPPORTED_HELP;
+  if (code === 'no_devtools_hook') return DEV_BUILD_HELP;
+  if (code === 'no_renderer' || code === 'no_fiber_root') return NOT_RENDERED_HELP;
+  return connectionHelp(error ?? message);
 }
 
 const NATIVE_TOOLS = [
@@ -119,7 +134,7 @@ const NATIVE_TOOLS = [
 async function componentTreeTool(args) {
   const { limit = DEFAULT_LIST_LIMIT, includePath = false } = args;
   const tree = await componentTree({ onlyTestIds: args.onlyTestIds ?? true, bundleId: args.bundleId });
-  if (tree.error) return failure(tree.error, connectionHelp(tree.error));
+  if (tree.error) return failure(tree.error, inspectionHelp(tree));
 
   const total = tree.count;
   if (!total) {
@@ -145,7 +160,7 @@ async function stylesTool(args) {
   if (!args.testID) return failure('testID is required', 'Run rn_component_tree to list the testIDs on screen');
 
   const found = await stylesFor(args.testID, { bundleId: args.bundleId });
-  if (found.error) return failure(found.error, connectionHelp(found.error));
+  if (found.error) return failure(found.error, inspectionHelp(found));
 
   if (!found.count) {
     return result({ styles: empty(`components match testID ${args.testID}`) }, [
@@ -181,7 +196,7 @@ async function layoutAuditTool(args) {
     hitSlop = await hitSlopMap();
   } catch (error) {
     hitSlopResolved = false;
-    hitSlopFailure = error.message;
+    hitSlopFailure = error;
   }
 
   const { inspected, findings } = auditLayout(elements, { ...args, hitSlop });
@@ -192,7 +207,7 @@ async function layoutAuditTool(args) {
 
   const help = ['Run rn_styles with a flagged element to see what is driving its size'];
   if (!hitSlopResolved) {
-    const fix = connectionHelp(hitSlopFailure) ?? NO_APP_HELP;
+    const fix = inspectionHelp(hitSlopFailure) ?? NO_APP_HELP;
     help.unshift(`hitSlop could not be read, so tap-target findings may be false positives. ${fix}`);
   }
 
@@ -269,7 +284,7 @@ serveStdio({
 
       return await callUpstream(match._upstream, name, args);
     } catch (error) {
-      return failure(error.message, connectionHelp(error.message));
+      return failure(error.message, inspectionHelp(error));
     }
   },
   onShutdown: shutdown,

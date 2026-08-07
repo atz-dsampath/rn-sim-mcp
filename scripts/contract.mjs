@@ -7,8 +7,10 @@
  */
 
 import { UpstreamClient } from '../src/jsonrpc.mjs';
+import { buildInspectExpression } from '../src/cdp.mjs';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
+import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -72,6 +74,70 @@ const unknown = await client.callTool('does_not_exist', {});
 check('an unknown tool is an error', unknown?.isError === true);
 
 await client.close();
+
+/**
+ * Fiber walk against React internals it does not recognise.
+ *
+ * The walk reads internals, so a React major can move them. The failure that matters is the quiet one:
+ * a walk that returns nothing rather than failing is indistinguishable from an empty screen, so an agent
+ * concludes the screen is empty rather than that the tool is broken.
+ *
+ * Runs the real expression against fixture hooks, so it needs no simulator and no Metro.
+ */
+console.log('\nfiber walk against unrecognised React internals');
+
+const EXPRESSION = buildInspectExpression(
+  `if (testID) results.push({ testID, component: name, depth, path: nextPath.join(' > ') });`,
+  25_000,
+);
+const walk = (hook) => JSON.parse(runInNewContext(EXPRESSION, { __REACT_DEVTOOLS_GLOBAL_HOOK__: hook }));
+
+const fiber = (over) => ({ type: null, elementType: null, memoizedProps: null, child: null, sibling: null, ...over });
+const view = (testID) => fiber({ type: 'View', memoizedProps: { testID } });
+const hookFor = (roots, over) => ({ renderers: new Map([[1, {}]]), getFiberRoots: () => new Set(roots), ...over });
+const rootOf = (child) => [{ current: fiber({ child }) }];
+
+const found = walk(hookFor(rootOf(view('save-button'))));
+check('a well-shaped fiber tree still walks', found.results?.[0]?.testID === 'save-button', JSON.stringify(found));
+
+const noTestIds = walk(hookFor(rootOf(fiber({ type: 'View' }))));
+check('a mounted tree with no testIDs stays an empty result', !noTestIds.error && noTestIds.count === 0, JSON.stringify(noTestIds));
+
+const throwingProps = fiber({ type: 'View' });
+Object.defineProperty(throwingProps, 'memoizedProps', {
+  get() {
+    throw new TypeError('memoizedProps was removed');
+  },
+});
+
+const unrecognised = {
+  'renderers is not an iterable map': hookFor([], { renderers: { 1: {} } }),
+  'getFiberRoots is gone': hookFor([], { getFiberRoots: undefined }),
+  'getFiberRoots throws': hookFor([], { getFiberRoots: () => { throw new TypeError('no longer supported'); } }),
+  'getFiberRoots returns a non-iterable': hookFor([], { getFiberRoots: () => ({}) }),
+  'renderers.keys returns a non-iterable': hookFor([], { renderers: { keys: () => 42 } }),
+  'a fiber root has no current fiber': hookFor([{ stateNode: {} }]),
+  'a traversal field was renamed': hookFor([
+    { current: { type: null, elementType: null, memoizedProps: null, sibling: null, firstChild: view('save-button') } },
+  ]),
+  'a node deeper in the tree throws': hookFor(rootOf(throwingProps)),
+};
+
+for (const [label, hook] of Object.entries(unrecognised)) {
+  const walked = walk(hook);
+  check(`${label} fails loudly instead of empty`, walked.code === 'unsupported_react_internals', JSON.stringify(walked));
+  check(`${label} names the React version as the cause`, /this React version/.test(walked.error ?? ''), walked.error);
+}
+
+// These three are recoverable states, not version breaks, and need to stay told apart from one.
+for (const [label, hook, code] of [
+  ['a missing DevTools hook', undefined, 'no_devtools_hook'],
+  ['a hook with no renderer', { renderers: new Map(), getFiberRoots: () => new Set() }, 'no_renderer'],
+  ['a renderer with nothing mounted', hookFor([]), 'no_fiber_root'],
+]) {
+  const walked = walk(hook);
+  check(`${label} keeps its own error`, walked.code === code, JSON.stringify(walked));
+}
 
 /**
  * Closing stdin is the primary shutdown signal for an MCP stdio server: the client closes the stream
