@@ -169,9 +169,9 @@ Better still, do not measure layout from an image at all.
 
 Every one of these is a good place to contribute, and most are filed as issues.
 
-- The React Native tools need Metro and a dev build. `ui_layout_audit` degrades gracefully and reports `hitSlopResolved: false` when it cannot reach the app.
+- The React Native tools need Metro and a dev build. `ui_layout_audit` degrades gracefully and reports `hitSlopResolved: false` whenever it could not read hitSlop.
 - Styles created through `StyleSheet.create` arrive as opaque registered IDs and surface as `registeredStyleId` rather than being silently dropped. Inline and array styles resolve fully.
-- `rn_component_tree` walks React internals through the DevTools hook, so a React major upgrade can break it.
+- `rn_component_tree` walks React internals through the DevTools hook, so a React major upgrade can break it. It checks the shape it expects and reports the break, rather than returning an empty tree.
 - CDP `Network` domain needs React Native 0.83, so network inspection is not agent-readable below that.
 - macOS and iOS only. Android and the emulator are unimplemented rather than impossible, and the CDP layer would largely carry over.
 

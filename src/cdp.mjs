@@ -155,13 +155,21 @@ export async function evaluate(expression, { metroUrl = DEFAULT_METRO, bundleId,
 /**
  * Runs inside the app. Walks React fiber roots via the DevTools hook that React installs in dev builds.
  *
+ * The hook and the fiber shape are internals, so a React major can move them. The shape is checked before
+ * the walk starts and the walk itself is guarded, because one that quietly finds nothing reads exactly
+ * like an empty screen.
+ *
  * Styles created through StyleSheet.create arrive as opaque registered IDs rather than objects. Those
  * are surfaced as `registeredStyleId` instead of being silently dropped, so a caller can tell the
  * difference between "no style" and "style we could not resolve from here".
  */
 const INSPECT_SOURCE = `(() => {
   const hook = globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__;
-  if (!hook) return JSON.stringify({ error: 'React DevTools hook missing. Is this a dev build?' });
+  const fail = (code, error) => JSON.stringify({ code, error });
+  const unsupported = (detail) =>
+    fail('unsupported_react_internals', 'The fiber walk does not understand this React version: ' + detail + '.');
+
+  if (!hook) return fail('no_devtools_hook', 'React DevTools hook missing. Is this a dev build?');
 
   const flattenStyle = (style) => {
     if (style == null || style === false) return null;
@@ -195,37 +203,60 @@ const INSPECT_SOURCE = `(() => {
     return out;
   };
 
-  const roots = [];
-  for (const rendererId of hook.renderers.keys()) {
-    try {
-      for (const root of hook.getFiberRoots(rendererId) ?? []) roots.push(root.current);
-    } catch (e) { /* renderer without fiber roots */ }
-  }
+  // The named checks below say which field moved. This catch is the backstop for the ones that cannot
+  // be named in advance, so no shape change reaches the caller as a bare TypeError from inside the app.
+  try {
+    if (typeof hook.getFiberRoots !== 'function') return unsupported('the hook has no getFiberRoots');
+    if (!hook.renderers || typeof hook.renderers.keys !== 'function') return unsupported('the hook has no renderers map');
 
-  const results = [];
-  const MAX_NODES = __MAX_NODES__;
-  let visited = 0;
+    const rendererIds = [...hook.renderers.keys()];
+    if (!rendererIds.length) return fail('no_renderer', 'No React renderer has registered with the DevTools hook.');
 
-  for (const root of roots) {
-    const stack = [{ fiber: root, depth: 0, path: [] }];
-    while (stack.length && visited < MAX_NODES) {
-      const { fiber, depth, path } = stack.pop();
-      visited++;
-      const name = nameOf(fiber);
-      const props = fiber.memoizedProps ?? {};
-      const testID = typeof props.testID === 'string' ? props.testID : null;
-      const nextPath = name ? [...path, name].slice(-8) : path;
-
-      __COLLECT__
-
-      if (fiber.sibling) stack.push({ fiber: fiber.sibling, depth, path });
-      if (fiber.child) stack.push({ fiber: fiber.child, depth: depth + 1, path: nextPath });
+    const roots = [];
+    for (const rendererId of rendererIds) {
+      for (const root of hook.getFiberRoots(rendererId) ?? []) {
+        if (!root || !root.current) return unsupported('a fiber root has no current fiber');
+        roots.push(root.current);
+      }
     }
+    if (!roots.length) return fail('no_fiber_root', 'A React renderer is registered but nothing is mounted.');
+
+    // \`in\` rather than truthiness: a root fiber's type and props are legitimately null.
+    const FIBER_FIELDS = ['child', 'sibling', 'memoizedProps', 'type', 'elementType'];
+    for (const root of roots) {
+      const missing = FIBER_FIELDS.filter((field) => !(field in root));
+      if (missing.length) return unsupported('the root fiber has no ' + missing.join(', '));
+    }
+
+    const results = [];
+    const MAX_NODES = __MAX_NODES__;
+    let visited = 0;
+
+    for (const root of roots) {
+      const stack = [{ fiber: root, depth: 0, path: [] }];
+      while (stack.length && visited < MAX_NODES) {
+        const { fiber, depth, path } = stack.pop();
+        visited++;
+        const name = nameOf(fiber);
+        const props = fiber.memoizedProps ?? {};
+        const testID = typeof props.testID === 'string' ? props.testID : null;
+        const nextPath = name ? [...path, name].slice(-8) : path;
+
+        __COLLECT__
+
+        if (fiber.sibling) stack.push({ fiber: fiber.sibling, depth, path });
+        if (fiber.child) stack.push({ fiber: fiber.child, depth: depth + 1, path: nextPath });
+      }
+    }
+
+    return JSON.stringify({ visited, count: results.length, results });
+  } catch (e) {
+    return unsupported('the walk threw ' + ((e && e.message) || 'an unknown error'));
   }
-  return JSON.stringify({ visited, count: results.length, results });
 })()`;
 
-function buildInspectExpression(collectBody, maxNodes) {
+// Exported so scripts/contract.mjs can run the walk against fixture fiber trees, without a simulator.
+export function buildInspectExpression(collectBody, maxNodes) {
   return INSPECT_SOURCE.replace('__COLLECT__', collectBody).replace('__MAX_NODES__', String(maxNodes));
 }
 
@@ -265,6 +296,9 @@ export async function hitSlopMap(options = {}) {
         results.push({ testID, box });
       }`;
   const parsed = JSON.parse(await evaluate(buildInspectExpression(collect, maxNodes), options));
+  // An empty hitSlop map is a legitimate answer, so a failed walk has to throw rather than return one.
+  if (parsed.error) throw Object.assign(new Error(parsed.error), { code: parsed.code });
+
   const map = {};
   for (const { testID, box } of parsed.results ?? []) {
     const existing = map[testID];
