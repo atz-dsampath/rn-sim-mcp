@@ -48,7 +48,7 @@ const NATIVE_TOOLS = [
   {
     name: 'rn_styles',
     description:
-      'Resolved style and props for one testID, merged across the component chain. This is the computed-styles panel React Native never had. Styles from StyleSheet.create surface as registeredStyleId.',
+      'Resolved style and props for one testID, merged across the component chain. This is the computed-styles panel React Native never had. Unresolvable StyleSheet.create values retain their registeredStyleId.',
     inputSchema: {
       type: 'object',
       properties: {

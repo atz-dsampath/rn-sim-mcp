@@ -170,7 +170,7 @@ Better still, do not measure layout from an image at all.
 Every one of these is a good place to contribute, and most are filed as issues.
 
 - The React Native tools need Metro and a dev build. `ui_layout_audit` degrades gracefully and reports `hitSlopResolved: false` when it cannot reach the app.
-- Styles created through `StyleSheet.create` arrive as opaque registered IDs and surface as `registeredStyleId` rather than being silently dropped. Inline and array styles resolve fully.
+- Styles created through `StyleSheet.create` are resolved through Metro's React Native module registry when available. If a React Native version does not expose that runtime detail, the value remains visible as `registeredStyleId` rather than being silently dropped.
 - `rn_component_tree` walks React internals through the DevTools hook, so a React major upgrade can break it.
 - CDP `Network` domain needs React Native 0.83, so network inspection is not agent-readable below that.
 - macOS and iOS only. Android and the emulator are unimplemented rather than impossible, and the CDP layer would largely carry over.
@@ -182,7 +182,6 @@ Help wanted on any of these. None of them require deep familiarity with the code
 | Idea | Where it lands |
 | ---- | -------------- |
 | Android and emulator support | a sibling to `src/capture.mjs`, plus an upstream in `src/upstream.mjs` |
-| Resolve `StyleSheet.create` IDs to real style objects | `src/cdp.mjs` |
 | CDP `Network` domain for React Native 0.83+ | `src/cdp.mjs` |
 | Harden the fiber walk against React internals changes | `src/cdp.mjs` |
 
