@@ -155,20 +155,57 @@ export async function evaluate(expression, { metroUrl = DEFAULT_METRO, bundleId,
 /**
  * Runs inside the app. Walks React fiber roots via the DevTools hook that React installs in dev builds.
  *
- * Styles created through StyleSheet.create arrive as opaque registered IDs rather than objects. Those
- * are surfaced as `registeredStyleId` instead of being silently dropped, so a caller can tell the
- * difference between "no style" and "style we could not resolve from here".
+ * Styles created through StyleSheet.create can arrive as opaque registered IDs rather than objects.
+ * Resolve them through Metro's initialized React Native StyleSheet module when it is available, and
+ * keep `registeredStyleId` as an explicit fallback when that runtime detail cannot be reached.
  */
 const INSPECT_SOURCE = `(() => {
   const hook = globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__;
   if (!hook) return JSON.stringify({ error: 'React DevTools hook missing. Is this a dev build?' });
+
+  const resolveStyleSheet = () => {
+    const metroRequire = globalThis.__r;
+    if (typeof metroRequire !== 'function' || typeof metroRequire.getModules !== 'function') return null;
+
+    let modules;
+    try {
+      modules = metroRequire.getModules();
+    } catch (e) {
+      return null;
+    }
+
+    for (const [moduleId, module] of modules) {
+      const name = '/' + String(module?.verboseName ?? '').split(String.fromCharCode(92)).join('/');
+      const isStyleSheet =
+        name.endsWith('/react-native/Libraries/StyleSheet/StyleSheet.js') ||
+        name.endsWith('/react-native/Libraries/StyleSheet/StyleSheet');
+      if (!isStyleSheet) continue;
+      try {
+        const moduleExports = metroRequire(moduleId);
+        const styleSheet = moduleExports?.default ?? moduleExports;
+        if (typeof styleSheet?.flatten === 'function') return styleSheet;
+      } catch (e) {
+        // A module can disappear during Fast Refresh. Keep looking, then use the visible fallback.
+      }
+    }
+    return null;
+  };
+  const styleSheet = resolveStyleSheet();
 
   const flattenStyle = (style) => {
     if (style == null || style === false) return null;
     if (Array.isArray(style)) {
       return style.map(flattenStyle).filter(Boolean).reduce((acc, s) => Object.assign(acc, s), {});
     }
-    if (typeof style === 'number') return { registeredStyleId: style };
+    if (typeof style === 'number') {
+      try {
+        const resolved = styleSheet?.flatten(style);
+        if (resolved && typeof resolved === 'object' && !Array.isArray(resolved)) return resolved;
+      } catch (e) {
+        // Different React Native versions expose different registries. Degrade without dropping it.
+      }
+      return { registeredStyleId: style };
+    }
     if (typeof style === 'object') return style;
     return null;
   };
