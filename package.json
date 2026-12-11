@@ -42,7 +42,7 @@
   ],
   "scripts": {
     "start": "node src/index.mjs",
-    "test": "node scripts/contract.mjs && node scripts/cdp-timeout.mjs",
+    "test": "node scripts/contract.mjs && node scripts/cdp-timeout.mjs && node --test 'test/*.test.mjs'",
     "smoke": "node scripts/smoke.mjs"
   },
   "publishConfig": {

@@ -22,6 +22,11 @@ const EXPECTED_TOOLS = [
   'sim_screenshot_hires',
   'ui_layout_audit',
   'ui_check_alignment',
+  'sim_network',
+  'sim_record',
+  'ui_focus',
+  'ui_pinch',
+  'sim_live_view',
 ];
 
 let failures = 0;
