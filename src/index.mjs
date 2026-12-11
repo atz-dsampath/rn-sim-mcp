@@ -9,6 +9,7 @@
  * Output follows the AXI standards, see src/format.mjs.
  */
 
+import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { describeUi, focusSummary, liveView, network, pinch, recordStart, recordStop, stopSidecar, typedCheck } from './baguette.mjs';
@@ -20,6 +21,7 @@ import { NAME, VERSION } from './meta.mjs';
 import { buildInSlot, slotStatus } from './build-slot.mjs';
 import { loadConfig, nativeKey, requireConfig } from './config.mjs';
 import { installDeps, launch } from './launch.mjs';
+import { checkFlows, runFlows } from './maestro.mjs';
 import { acquire, leaseFor, poolStatus, release } from './pool.mjs';
 import { callUpstream, describeAll, listUpstreamTools, resolveUdid, shutdown, uniqueDeviceName } from './upstream.mjs';
 import { classifyContacts, contactsSince, describeDelivery, treeHash } from './verify.mjs';
@@ -265,6 +267,28 @@ const NATIVE_TOOLS = [
       },
     },
   },
+  {
+    name: 'maestro_run',
+    description:
+      "Run a Maestro flow or folder on this checkout's leased simulator, never another one. Returns pass or fail per top-level step, and the deepest failing step with its error and screenshot path.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        flow: { type: 'string', description: 'Flow file or folder, relative to maestroDir in rn-sim-mcp.json or the project root.' },
+        env: { type: 'object', additionalProperties: { type: 'string' }, description: 'Variables passed to the flow with -e.' },
+      },
+      required: ['flow'],
+    },
+  },
+  {
+    name: 'maestro_check',
+    description: 'Syntax-check a Maestro flow, or every flow in a folder, without a device.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'Flow file or folder, relative to maestroDir or the project root.' } },
+      required: ['path'],
+    },
+  },
 ];
 
 async function componentTreeTool(args) {
@@ -466,6 +490,27 @@ async function buildSlotTool(args) {
   return result(await buildInSlot({ worktree: tree, config, udid: held.udid }));
 }
 
+const flowRoot = () => {
+  const config = projectConfig();
+  return config?.maestroDir ?? config?.root ?? worktree;
+};
+
+async function maestroRunTool(args) {
+  if (!args.flow) return failure('flow is required', 'maestro_run with flow: "<file or folder>"');
+  const held = lease();
+  if (!held) return failure(`${worktree} holds no simulator, and Maestro only runs on this checkout's own`, NO_LEASE_HELP);
+  const run = await runFlows({ udid: held.udid, flow: args.flow, cwd: flowRoot(), env: args.env });
+  const help = run.passed ? [] : ['Read the failure screenshot, fix that one step, then run again'];
+  return result(run, help);
+}
+
+async function maestroCheckTool(args) {
+  if (!args.path) return failure('path is required', 'maestro_check with path: "<file or folder>"');
+  const checked = await checkFlows(resolve(flowRoot(), args.path));
+  const bad = checked.filter((c) => !c.ok);
+  return result({ checked: `${checked.length - bad.length} of ${checked.length} valid`, ...(bad.length ? { invalid: bad } : {}) });
+}
+
 async function handleNativeTool(name, args = {}) {
   switch (name) {
     case 'rn_component_tree':
@@ -505,6 +550,10 @@ async function handleNativeTool(name, args = {}) {
       return launchTool(args);
     case 'sim_build_slot':
       return buildSlotTool(args);
+    case 'maestro_run':
+      return maestroRunTool(args);
+    case 'maestro_check':
+      return maestroCheckTool(args);
     case 'ui_layout_audit':
       return layoutAuditTool(args);
     case 'ui_check_alignment':
