@@ -9,12 +9,16 @@
  * Output follows the AXI standards, see src/format.mjs.
  */
 
-import { serveStdio } from './jsonrpc.mjs';
-import { componentTree, evaluate, hitSlopMap, listTargets, stylesFor } from './cdp.mjs';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+import { describeUi, focusSummary, liveView, network, pinch, recordStart, recordStop, stopSidecar, typedCheck } from './baguette.mjs';
 import { auditLayout, checkAlignment, screenshotHiRes } from './capture.mjs';
-import { callUpstream, describeAll, listUpstreamTools, shutdown } from './upstream.mjs';
-import { empty, failure, result, truncate } from './format.mjs';
+import { componentTree, evaluate, hitSlopMap, listTargets, stylesFor } from './cdp.mjs';
+import { empty, errorMessage, failure, result, truncate } from './format.mjs';
+import { serveStdio } from './jsonrpc.mjs';
 import { NAME, VERSION } from './meta.mjs';
+import { callUpstream, describeAll, listUpstreamTools, resolveUdid, shutdown, uniqueDeviceName } from './upstream.mjs';
+import { classifyContacts, contactsSince, describeDelivery, treeHash } from './verify.mjs';
 
 const DEFAULT_LIST_LIMIT = 50;
 const NO_METRO_HELP = 'Start Metro with `npx react-native start`, or set METRO_URL if it runs on another port';
@@ -84,19 +88,29 @@ const NATIVE_TOOLS = [
       type: 'object',
       properties: {
         outPath: { type: 'string', description: 'Absolute path to write the PNG. Defaults to a temp file.' },
-        simulatorId: { type: 'string', description: 'Simulator UDID. Defaults to the booted one.' },
+        simulatorId: { type: 'string', description: 'Simulator UDID. Defaults to the one booted simulator.' },
+        udid: { type: 'string', description: 'Same as simulatorId.' },
+        scale: {
+          type: 'string',
+          enum: ['native', 'points'],
+          description: 'points returns a JPEG at the accessibility size, so frames map 1:1 onto pixels. Defaults to native.',
+        },
       },
     },
   },
   {
     name: 'ui_layout_audit',
     description:
-      'Audit screen geometry from accessibility frames: zero-size elements, tap targets under the minimum after hitSlop, and horizontal overflow. Arithmetic, not eyeballing a screenshot.',
+      'Audit screen geometry from accessibility frames: zero-size elements, unlabeled controls, tap targets under the minimum after hitSlop, and horizontal overflow. Arithmetic, not eyeballing a screenshot.',
     inputSchema: {
       type: 'object',
       properties: {
         minTapTarget: { type: 'number', description: 'Minimum tap target in points. Defaults to 44. hitSlop is accounted for.' },
-        screenWidth: { type: 'number', description: 'Viewport width in points, to enable horizontal overflow checks.' },
+        screenWidth: {
+          type: 'number',
+          description: 'Viewport width in points for the overflow check. Defaults to the accessibility root width.',
+        },
+        udid: { type: 'string', description: 'Defaults to the one booted simulator.' },
       },
     },
   },
@@ -110,8 +124,77 @@ const NATIVE_TOOLS = [
         ids: { type: 'array', items: { type: 'string' }, description: 'testIDs or accessibility labels to compare.' },
         axis: { type: 'string', enum: ['x', 'y'], description: 'Axis to compare. Defaults to y.' },
         tolerance: { type: 'number', description: 'Allowed spread in points. Defaults to 1.' },
+        udid: { type: 'string', description: 'Defaults to the one booted simulator.' },
       },
       required: ['ids'],
+    },
+  },
+  {
+    name: 'sim_network',
+    description:
+      "Condition one simulator's network through baguette: offline, a latency, or a profile (wifi, lte, 3g, edge, very-bad-network, 100-loss). Only apps launched after the first arm are affected, so pass relaunch: true once; later changes apply live. WKWebView and the Apple Pay sheet are not conditioned. Never reload JS while offline, because the bundle download is conditioned too.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['status', 'offline', 'latency', 'profile', 'clear'], description: 'Defaults to status.' },
+        value: { type: ['string', 'number'], description: 'Milliseconds for latency, a profile name for profile.' },
+        relaunch: { type: 'boolean', description: 'Relaunch the app so the conditioning library loads. Resets navigation state.' },
+        bundleId: { type: 'string', description: 'Defaults to bundleId in rn-sim-mcp.json.' },
+        udid: { type: 'string', description: 'Defaults to the one booted simulator.' },
+      },
+    },
+  },
+  {
+    name: 'sim_record',
+    description:
+      'Record the simulator to an H.264 MP4 through baguette, at half resolution by default (1 to 2 MB a minute, depending on motion). start returns the path; stop returns frames, seconds, size and MB. With story, saves to ~/Documents/Pictures/screenshots/<STORY>/<STORY>-NN-<label>.mp4.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['start', 'stop'] },
+        story: { type: 'string', description: 'Ticket key, e.g. DAP-2815.' },
+        label: { type: 'string', description: 'What the clip shows, used in the file name.' },
+        maxSeconds: { type: 'number', description: 'Hard stop, so a forgotten recording ends itself. Defaults to 600.' },
+        size: { type: 'string', description: 'WIDTHxHEIGHT. Defaults to 660x1434.' },
+        udid: { type: 'string', description: 'Defaults to the one booted simulator.' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'ui_focus',
+    description:
+      "Which element has native focus, and whether the software keyboard is up. React's isFocused() can report false while a field is focused; this reads the accessibility tree through baguette.",
+    inputSchema: { type: 'object', properties: { udid: { type: 'string', description: 'Defaults to the one booted simulator.' } } },
+  },
+  {
+    name: 'ui_pinch',
+    description:
+      'Two-finger pinch through baguette, which idb cannot do. Spreads are the finger distance in points; spread apart to zoom in. Pass verify to prove contacts landed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cx: { type: 'number' },
+        cy: { type: 'number' },
+        fromSpread: { type: 'number' },
+        toSpread: { type: 'number' },
+        duration: { type: 'number', description: 'Seconds. Defaults to 0.6.' },
+        verify: { type: 'boolean', description: 'Report the contacts backboardd actually received.' },
+        udid: { type: 'string', description: 'Defaults to the one booted simulator.' },
+      },
+      required: ['cx', 'cy', 'fromSpread', 'toSpread'],
+    },
+  },
+  {
+    name: 'sim_live_view',
+    description:
+      'Stream the simulator to a browser page on 127.0.0.1:8421 so a person can watch an agent drive it. Clicks and keys in that page drive the simulator too.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['start', 'stop'], description: 'Defaults to start.' },
+        udid: { type: 'string', description: 'Defaults to the one booted simulator.' },
+      },
     },
   },
 ];
@@ -171,38 +254,42 @@ async function stylesTool(args) {
 }
 
 async function layoutAuditTool(args) {
-  const elements = await describeAll();
+  const udid = await resolveUdid(args.udid);
+  const elements = await describeAll(udid);
 
-  // Best effort: without Metro the geometry audit still runs, it just cannot see hitSlop.
+  // Best effort: without Metro, or without a Metro target on this exact sim, hitSlop stays unresolved.
   let hitSlop = {};
   let hitSlopResolved = true;
   let hitSlopFailure;
   try {
-    hitSlop = await hitSlopMap();
+    hitSlop = await hitSlopMap({ deviceName: await uniqueDeviceName(udid) });
   } catch (error) {
     hitSlopResolved = false;
-    hitSlopFailure = error.message;
+    hitSlopFailure = errorMessage(error);
   }
 
-  const { inspected, findings } = auditLayout(elements, { ...args, hitSlop });
+  const { inspected, screenWidth, findings } = auditLayout(elements, { ...args, hitSlop });
+  const overflowChecked = screenWidth !== null;
+  const caveats = overflowChecked
+    ? []
+    : ['Horizontal overflow was not checked: the accessibility tree has no root width. Pass screenWidth'];
 
   if (!findings.length) {
-    return result({ audit: empty('layout issues found', `${inspected} elements inspected`), hitSlopResolved });
+    return result({ audit: empty('layout issues found', `${inspected} elements inspected`), hitSlopResolved, overflowChecked }, caveats);
   }
 
-  const help = ['Run rn_styles with a flagged element to see what is driving its size'];
+  const help = [...caveats, 'Run rn_styles with a flagged element to see what is driving its size'];
   if (!hitSlopResolved) {
-    const fix = connectionHelp(hitSlopFailure) ?? NO_APP_HELP;
-    help.unshift(`hitSlop could not be read, so tap-target findings may be false positives. ${fix}`);
+    help.unshift(`hitSlop could not be read, so tap-target findings may be false positives. ${connectionHelp(hitSlopFailure) ?? NO_APP_HELP}`);
   }
 
-  return result({ inspected, hitSlopResolved, findings }, help);
+  return result({ inspected, hitSlopResolved, overflowChecked, findings }, help);
 }
 
 async function alignmentTool(args) {
   if (!args.ids?.length) return failure('ids is required', 'Run rn_component_tree to list the testIDs on screen');
 
-  const check = checkAlignment(await describeAll(), args);
+  const check = checkAlignment(await describeAll(args.udid), args);
   if (check.aligned === null) {
     return result({ alignment: check.reason, missing: check.missing }, [
       'Run ui_layout_audit to see which elements are actually on screen',
@@ -227,6 +314,48 @@ async function debugTargetsTool() {
   return result({ targets: targets.map((target) => ({ title: target.title, device: target.deviceName })) });
 }
 
+async function delivered(udid, since, needsMovement = false) {
+  // backboardd writes the log a beat after the event lands.
+  await sleep(600);
+  return describeDelivery(classifyContacts(await contactsSince(udid, new Date(since)), since - 20), { needsMovement });
+}
+
+const VERIFIABLE = new Set(['ui_tap', 'ui_swipe', 'ui_type']);
+
+// Delivery alone does not prove the app reacted, so taps and swipes also report a tree diff.
+async function callVerified(upstreamKey, name, args) {
+  const udid = await resolveUdid(args.udid);
+  const since = Date.now();
+  const before = name === 'ui_type' ? null : treeHash(await describeAll(udid));
+  const upstream = await callUpstream(upstreamKey, name, args);
+  if (upstream.isError) return upstream;
+
+  let check;
+  if (name === 'ui_type') {
+    await sleep(400);
+    check = { typed: typedCheck(focusSummary(await describeUi(udid)).focused, args.text ?? '') };
+  } else {
+    check = { delivered: await delivered(udid, since, name === 'ui_swipe'), screenChanged: before !== treeHash(await describeAll(udid)) };
+  }
+  return { ...upstream, content: [...(upstream.content ?? []), ...result({ verified: check }).content] };
+}
+
+const rootFrame = (elements) => elements.find((el) => el.type === 'Application')?.frame;
+
+async function recordTool(args) {
+  const udid = await resolveUdid(args.udid);
+  if (args.action === 'stop') return result(await recordStop(udid));
+  if (args.action !== 'start') return failure('action must be start or stop', 'sim_record with action: "start"');
+  return result(await recordStart(udid, args), ['Run sim_record with action: "stop" to finish the file']);
+}
+
+async function pinchTool(args) {
+  const udid = await resolveUdid(args.udid);
+  const since = Date.now();
+  await pinch(udid, args);
+  return result(args.verify ? { pinch: 'sent', delivered: await delivered(udid, since, true) } : { pinch: 'sent' });
+}
+
 async function handleNativeTool(name, args = {}) {
   switch (name) {
     case 'rn_component_tree':
@@ -238,8 +367,24 @@ async function handleNativeTool(name, args = {}) {
       return result(truncate(await evaluate(args.expression, { bundleId: args.bundleId })));
     case 'rn_debug_targets':
       return debugTargetsTool();
-    case 'sim_screenshot_hires':
-      return result({ screenshot: await screenshotHiRes(args) });
+    case 'sim_screenshot_hires': {
+      // simctl's "booted" picks one of several booted simulators, which can be another session's.
+      const simulatorId = await resolveUdid(args.simulatorId ?? args.udid);
+      const pointSize = args.scale === 'points' ? rootFrame(await describeAll(simulatorId)) : undefined;
+      return result({ screenshot: await screenshotHiRes({ ...args, simulatorId, pointSize }) });
+    }
+    case 'sim_network': {
+      const conditioned = args.mode && !['status', 'clear'].includes(args.mode);
+      return result(await network(await resolveUdid(args.udid), args), conditioned ? ['Run sim_network with mode: "clear" when done'] : []);
+    }
+    case 'sim_record':
+      return recordTool(args);
+    case 'ui_focus':
+      return result(focusSummary(await describeUi(await resolveUdid(args.udid))));
+    case 'ui_pinch':
+      return pinchTool(args);
+    case 'sim_live_view':
+      return result(await liveView(await resolveUdid(args.udid), args.action));
     case 'ui_layout_audit':
       return layoutAuditTool(args);
     case 'ui_check_alignment':
@@ -263,14 +408,21 @@ serveStdio({
 
       const upstream = await listUpstreamTools();
       const match = upstream.find((tool) => tool.name === name);
-      if (!match?._upstream) {
-        return failure(`Unknown tool: ${name}`, 'Call tools/list to see the available tools');
+      if (!match) return failure(`Unknown tool: ${name}`, 'Call tools/list to see the available tools');
+      // The placeholder is listed so the agent can see why an upstream is missing; calling it must say so.
+      if (!match._upstream) {
+        return failure(match.description, 'Call tools/list again to retry starting it, or restart this MCP server');
       }
 
+      if (args?.verify && VERIFIABLE.has(name)) return await callVerified(match._upstream, name, args);
       return await callUpstream(match._upstream, name, args);
     } catch (error) {
-      return failure(error.message, connectionHelp(error.message));
+      const message = errorMessage(error);
+      return failure(message, connectionHelp(message));
     }
   },
-  onShutdown: shutdown,
+  onShutdown: async () => {
+    stopSidecar();
+    await shutdown();
+  },
 });

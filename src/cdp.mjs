@@ -51,13 +51,20 @@ export async function listTargets(metroUrl = DEFAULT_METRO) {
 /**
  * Prefers the Fusebox-capable page, which is the one modern React Native tooling attaches to.
  */
-async function resolveDebuggerUrl(metroUrl, bundleId) {
+async function resolveDebuggerUrl(metroUrl, bundleId, deviceName) {
   const targets = await listTargets(metroUrl);
   if (!targets.length) {
     throw new Error('Metro is running but no app is connected. Launch the app first.');
   }
-  const matching = bundleId ? targets.filter((t) => (t.title ?? '').includes(bundleId)) : targets;
-  const pool = matching.length ? matching : targets;
+  // A named app that is not attached is an error, never a fallback: rn_eval would run in another app.
+  let pool = bundleId ? targets.filter((t) => (t.title ?? '').includes(bundleId)) : targets;
+  if (!pool.length) {
+    throw new Error(`No Metro target matches ${bundleId}. Connected: ${targets.map((t) => t.title).join(', ')}.`);
+  }
+  if (deviceName) {
+    pool = pool.filter((t) => t.deviceName === deviceName);
+    if (!pool.length) throw new Error(`No Metro target runs on ${deviceName}.`);
+  }
   const preferred = pool.find((t) => t.reactNative?.capabilities?.prefersFuseboxFrontend) ?? pool[0];
   if (!preferred?.webSocketDebuggerUrl) {
     throw new Error('No webSocketDebuggerUrl on the resolved target.');
@@ -69,9 +76,10 @@ async function resolveDebuggerUrl(metroUrl, bundleId) {
  * Opens a short-lived CDP session, evaluates one expression, and closes. Deliberately not pooled:
  * a persistent socket would silently go stale across app reloads, which is the common case here.
  */
-export async function evaluate(expression, { metroUrl = DEFAULT_METRO, bundleId, awaitPromise = false } = {}) {
-  const wsUrl = await resolveDebuggerUrl(metroUrl, bundleId);
-  const ws = new WebSocket(wsUrl);
+export async function evaluate(expression, { metroUrl = DEFAULT_METRO, bundleId, deviceName, awaitPromise = false } = {}) {
+  const wsUrl = await resolveDebuggerUrl(metroUrl, bundleId, deviceName);
+  // React Native 0.86's inspector answers a CDP socket with no Origin with a 401.
+  const ws = new WebSocket(wsUrl, { headers: { Origin: new URL(metroUrl).origin } });
   let messageId = 0;
   const pending = new Map();
 
@@ -130,8 +138,9 @@ export async function evaluate(expression, { metroUrl = DEFAULT_METRO, bundleId,
         entry.resolve(message);
       }
     };
+    // An error is always followed by close, so close alone settles; it names the likely cause.
+    ws.onerror = null;
     ws.onclose = () => settleAll('The app closed the Metro debug socket. It may have reloaded or been backgrounded.');
-    ws.onerror = () => settleAll('The Metro debug socket errored while the app was being inspected.');
 
     await send('Runtime.enable');
     const response = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise });
