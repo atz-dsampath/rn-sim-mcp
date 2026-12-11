@@ -99,6 +99,9 @@ export function sessionConflict({ holder, session, holderActive }) {
   return holderActive ? 'other-active' : 'other-idle';
 }
 
+// How an installed app relates to the checkout's native key; an app of unknown origin has no key.
+export const fitOf = (app, key) => (!app ? 'none' : !app.key || !key ? 'unknown' : app.key === key ? 'match' : 'differs');
+
 const FIT_RANK = { match: 0, unknown: 1, differs: 2, none: 3 };
 const fitRank = (status) => FIT_RANK[status.fit ?? 'unknown'] ?? FIT_RANK.unknown;
 
@@ -263,7 +266,7 @@ async function newestDevice(deviceType) {
   return { runtime: runtime.identifier, type: type.identifier };
 }
 
-async function servesMetro(port) {
+export async function servesMetro(port) {
   try {
     const res = await fetch(`http://localhost:${port}/status`, { signal: AbortSignal.timeout(2000) });
     return (await res.text()).trim() === 'packager-status:running';
@@ -271,7 +274,6 @@ async function servesMetro(port) {
     return false;
   }
 }
-export { servesMetro };
 
 // Only a process shown to be Metro is stopped, so an unrelated server on a pool port is left alone.
 export async function stopMetro(port) {
@@ -326,9 +328,8 @@ async function statusesFor(pool, sims, config, key) {
   for (const slot of pool.slots) {
     const activity = slot.holder ? { lastActivityMs: await gitActivity(slot.holder.worktree) } : {};
     const worktreeExists = !slot.holder || existsSync(slot.holder.worktree);
-    const appInstalled = !!slot.app;
-    const fit = !appInstalled ? 'none' : !slot.app.key || !key ? 'unknown' : slot.app.key === key ? 'match' : 'differs';
-    statuses.set(slot.id, { ...classifyHolder({ holder: slot.holder, worktreeExists, activity, now, config }), booted: sims.get(slot.udid)?.state === 'Booted', appInstalled, fit });
+    const state = classifyHolder({ holder: slot.holder, worktreeExists, activity, now, config });
+    statuses.set(slot.id, { ...state, booted: sims.get(slot.udid)?.state === 'Booted', appInstalled: !!slot.app, fit: fitOf(slot.app, key) });
   }
   return statuses;
 }
@@ -454,8 +455,7 @@ export async function acquire({ worktree, config, label, takeover = false, key }
     }
   }
   if (app !== slot.app) await updateSlot(slot.id, (s) => (s.app = app));
-  const fit = !app ? 'none' : !app.key ? 'unknown' : app.key === key ? 'match' : 'differs';
-  return { slot: slot.id, udid: slot.udid, port: slot.port, name: slotName(slot.id, slot.port, slot.holder.label), note: got.note, fit };
+  return { slot: slot.id, udid: slot.udid, port: slot.port, name: slotName(slot.id, slot.port, slot.holder.label), note: got.note, fit: fitOf(app, key) };
 }
 
 export async function updateSlot(id, change) {
@@ -470,13 +470,15 @@ export async function updateSlot(id, change) {
   });
 }
 
-export const leaseFor = (worktree) => loadPool().slots.find((s) => s.holder && samePath(s.holder.worktree, worktree)) ?? null;
+// Any folder inside the checkout finds its lease, since a server often starts in a subfolder.
+export const leaseFor = (dir) => loadPool().slots.find((s) => s.holder && isUnder(dir, s.holder.worktree)) ?? null;
 
 export async function release({ worktree }) {
-  if (!leaseFor(worktree)) return null;
+  const held = leaseFor(worktree);
+  if (!held) return null;
   return withLock(lockDir(), async () => {
     const pool = loadPool();
-    const slot = pool.slots.find((s) => s.holder && samePath(s.holder.worktree, worktree));
+    const slot = pool.slots.find((s) => s.id === held.id && s.holder);
     if (!slot) return null;
     const sims = await listSims();
     await freeSlot(slot, sims.get(slot.udid)?.state === 'Booted');

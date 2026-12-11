@@ -85,6 +85,7 @@ function flowFiles(path) {
 export async function checkFlows(path) {
   const root = statSync(path).isDirectory() ? path : join(path, '..');
   const checked = [];
+  // ponytail: one JVM per file, about 10s each; batch through one maestro process if folders get large.
   for (const file of flowFiles(path)) {
     const { code, stdout, stderr } = await maestro(['check-syntax', file]);
     checked.push({ file: relative(root, file), ok: code === 0, ...(code === 0 ? {} : { error: `${stdout}${stderr}`.trim().split('\n').at(-1) }) });

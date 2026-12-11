@@ -10,10 +10,10 @@ import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
-import { buildInSlot } from './build-slot.mjs';
+import { buildInSlot, podCommand, runLogged } from './build-slot.mjs';
 import { listTargets } from './cdp.mjs';
 import { depsKey, nativeKey } from './config.mjs';
-import { appContainer, bootSim, servesMetro, simctl, slotName, stateDir, updateSlot } from './pool.mjs';
+import { appContainer, bootSim, fitOf, servesMetro, simctl, slotName, stateDir, updateSlot } from './pool.mjs';
 
 const run = promisify(execFile);
 const FORCE_STEPS = ['deps', 'app', 'pods'];
@@ -35,39 +35,24 @@ export function planLaunch({ force, depsChanged, nodeModules, installed, fit, me
   };
 }
 
+const logsDir = (config) => join(stateDir(), config.bundleId, 'logs');
 const memoFile = (config, worktree) =>
   join(stateDir(), config.bundleId, 'worktrees', `${createHash('sha1').update(worktree).digest('hex').slice(0, 12)}.json`);
 
-function spawnLogged(cmd, args, { cwd, env, log }) {
-  mkdirSync(dirname(log), { recursive: true });
-  const fd = openSync(log, 'w');
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd, env, stdio: ['ignore', fd, fd] });
-    child.on('error', reject);
-    child.on('close', (code) => {
-      closeSync(fd);
-      code === 0 ? resolve() : reject(new Error(`${cmd} ${args.join(' ')} failed; see ${log}`));
-    });
-  });
+async function mustRun(cmd, args, { cwd, log }) {
+  if ((await runLogged(cmd, args, { cwd, log })) !== 0) throw new Error(`${cmd} ${args.join(' ')} failed; see ${log}`);
 }
 
 export async function installDeps(config, worktree = config.root) {
-  const log = join(stateDir(), config.bundleId, 'logs', 'install.log');
-  await spawnLogged(config.packageManager, ['install'], { cwd: dirname(config.lockfile), env: process.env, log });
+  await mustRun(config.packageManager, ['install'], { cwd: dirname(config.lockfile), log: join(logsDir(config), 'install.log') });
   const memo = memoFile(config, worktree);
   mkdirSync(dirname(memo), { recursive: true });
   writeFileSync(memo, JSON.stringify({ deps: depsKey(config) }));
 }
 
-async function podInstall(config) {
-  const gemfile = existsSync(join(config.appDir, 'Gemfile'));
-  const [cmd, args] = gemfile ? ['bundle', ['exec', 'pod', 'install']] : ['pod', ['install']];
-  await spawnLogged(cmd, args, { cwd: join(config.appDir, 'ios'), env: process.env, log: join(stateDir(), config.bundleId, 'logs', 'pods.log') });
-}
-
 // Detached in its own process group, so it outlives this server and sim_down can stop all of it.
 async function startMetro(config, port) {
-  const log = join(stateDir(), config.bundleId, 'logs', `metro-${port}.log`);
+  const log = join(logsDir(config), `metro-${port}.log`);
   mkdirSync(dirname(log), { recursive: true });
   const fd = openSync(log, 'w');
   const child = spawn('npx', ['react-native', 'start', '--port', String(port)], {
@@ -109,7 +94,8 @@ async function attached(port, deviceName) {
 
 export async function launch({ worktree, config, lease, force }) {
   const forced = parseForce(force);
-  const { udid, port, bundleId } = { ...lease, bundleId: config.bundleId };
+  const { udid, port } = lease;
+  const { bundleId } = config;
   const deviceName = slotName(lease.id, port, lease.holder?.label);
   const steps = [];
   const timed = async (step, did, fn) => {
@@ -121,7 +107,7 @@ export async function launch({ worktree, config, lease, force }) {
   const memo = existsSync(memoFile(config, worktree)) ? JSON.parse(readFileSync(memoFile(config, worktree), 'utf8')) : {};
   await timed('boot', 'booted', () => bootSim(udid));
   const key = nativeKey(config);
-  const fit = !lease.app ? 'none' : !lease.app.key ? 'unknown' : lease.app.key === key ? 'match' : 'differs';
+  const fit = fitOf(lease.app, key);
   const plan = planLaunch({
     force: forced,
     depsChanged: memo.deps !== depsKey(config),
@@ -132,7 +118,7 @@ export async function launch({ worktree, config, lease, force }) {
   });
 
   if (plan.deps) await timed('deps', `${config.packageManager} install`, () => installDeps(config, worktree));
-  if (plan.pods) await timed('pods', 'pod install', () => podInstall(config));
+  if (plan.pods) await timed('pods', 'pod install', () => mustRun(...podCommand(config.appDir), { cwd: join(config.appDir, 'ios'), log: join(logsDir(config), 'pods.log') }));
   if (plan.build) {
     await timed('build', 'built in the build slot', async () => {
       await buildInSlot({ worktree, config, udid });
@@ -154,7 +140,7 @@ export async function launch({ worktree, config, lease, force }) {
       // The first bundle of a cold Metro can take a few minutes.
       for (let i = 0; i < 60 && !(await attached(port, deviceName)); i += 1) await sleep(3000);
       if (!(await attached(port, deviceName))) {
-        throw new Error(`${bundleId} launched but never attached to Metro on ${port}. Metro log: ${tail(join(stateDir(), bundleId, 'logs', `metro-${port}.log`))}`);
+        throw new Error(`${bundleId} launched but never attached to Metro on ${port}. Metro log: ${tail(join(logsDir(config), `metro-${port}.log`))}`);
       }
     });
   }

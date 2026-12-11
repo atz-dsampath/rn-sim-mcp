@@ -4,15 +4,17 @@
  * build and its own DerivedData every time; here a branch recompiles only what differs.
  */
 
-import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, closeSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
-import { createHash } from 'node:crypto';
+import { promisify } from 'node:util';
 
 import { nativeKey } from './config.mjs';
 import { bootSim, buildsDir, simctl, stateDir, withLock } from './pool.mjs';
 
+const run = promisify(execFile);
 const KEEP_FAILURES = 5;
 const KEEP_BUILDS = 3;
 const STALE_MODULES = /in precompiled file .* is not defined|has been modified since the (module file|precompiled header)|module file .* is out of date|could not build module/;
@@ -26,9 +28,9 @@ const derivedData = (bundleId) => process.env.RN_SIM_MCP_DERIVED_DATA ?? join(ho
 
 class StepError extends Error {}
 
-// Runs one step with its output in <state>/<name>.log; resolves to the exit code.
-function exec(state, name, cmd, args, { cwd, env = process.env, input } = {}) {
-  const log = join(state, `${name}.log`);
+// Runs a command with its output in a log file; resolves to the exit code.
+export function runLogged(cmd, args, { log, cwd, env = process.env, input } = {}) {
+  mkdirSync(dirname(log), { recursive: true });
   const fd = openSync(log, 'w');
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { cwd, env, stdio: [input == null ? 'ignore' : 'pipe', fd, fd] });
@@ -43,6 +45,11 @@ function exec(state, name, cmd, args, { cwd, env = process.env, input } = {}) {
     });
   });
 }
+
+const exec = (state, name, cmd, args, options) => runLogged(cmd, args, { ...options, log: join(state, `${name}.log`) });
+
+// Through Bundler when the app pins its CocoaPods version in a Gemfile.
+export const podCommand = (appDir) => (existsSync(join(appDir, 'Gemfile')) ? ['bundle', ['exec', 'pod', 'install']] : ['pod', ['install']]);
 
 const readLog = (state, name) => (existsSync(join(state, `${name}.log`)) ? readFileSync(join(state, `${name}.log`), 'utf8') : '');
 
@@ -72,12 +79,7 @@ function keepFailure(state, step, message) {
 
 const hashOf = (...parts) => createHash('sha256').update(parts.join('\0')).digest('hex').slice(0, 16);
 const read = (path) => (existsSync(path) ? readFileSync(path, 'utf8') : '');
-const git = (cwd, args) => new Promise((resolve) => {
-  const child = spawn('git', ['-C', cwd, ...args], { stdio: ['ignore', 'pipe', 'ignore'] });
-  const chunks = [];
-  child.stdout.on('data', (c) => chunks.push(c));
-  child.on('close', (code) => resolve(code === 0 ? Buffer.concat(chunks) : null));
-});
+const git = (cwd, args) => run('git', ['-C', cwd, ...args], { encoding: 'buffer', maxBuffer: 256 * 1024 * 1024 }).then((r) => r.stdout, () => null);
 
 // The worktree's commit, then its uncommitted and untracked changes on top. Checkout rewrites only files that differ.
 async function sync(state, worktree, slot) {
@@ -139,7 +141,7 @@ export async function buildInSlot({ worktree, config, udid, install = true }) {
         if (existsSync(join(ios, 'Podfile')) && (keys.pods !== podsKey || read(join(ios, 'Podfile.lock')) !== read(join(ios, 'Pods', 'Manifest.lock')))) {
           await timed('pods', async () => {
             if (gemfile && (await exec(state, 'gems', 'bundle', ['check'], { cwd: app })) !== 0) await must(state, 'gems', 'bundle', ['install'], { cwd: app });
-            const [cmd, args] = gemfile ? ['bundle', ['exec', 'pod', 'install']] : ['pod', ['install']];
+            const [cmd, args] = podCommand(app);
             if ((await exec(state, 'pods', cmd, args, { cwd: ios })) === 0) return;
             if (!STALE_PODSPECS.test(readLog(state, 'pods'))) throw Object.assign(new StepError(`pod install failed; see ${join(state, 'pods.log')}`), { step: 'pods' });
             retried.push('local-podspecs');
