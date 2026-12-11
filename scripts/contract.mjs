@@ -34,6 +34,8 @@ const EXPECTED_TOOLS = [
   'sim_pool_status',
   'sim_launch',
   'sim_build_slot',
+  'maestro_run',
+  'maestro_check',
 ];
 
 let failures = 0;
@@ -88,6 +90,8 @@ console.log('\npool contract');
 const text = (res) => res?.content?.find((part) => part.type === 'text')?.text ?? '';
 const noLease = await client.callTool('sim_launch', { worktree: poolDir });
 check('sim_launch without a lease is an error that names sim_up', noLease?.isError === true && text(noLease).includes('sim_up'), text(noLease));
+const unbound = await client.callTool('maestro_run', { flow: 'flow.yaml' });
+check('maestro_run without a lease is refused rather than run on another simulator', unbound?.isError === true && text(unbound).includes('sim_up'), text(unbound));
 const nothingHeld = await client.callTool('sim_down', { worktree: poolDir });
 check('sim_down without a lease says nothing was held', !nothingHeld?.isError && /0 slots/.test(text(nothingHeld)), text(nothingHeld));
 
