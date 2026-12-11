@@ -11,6 +11,14 @@ const STUB = `#!/bin/sh
 echo "$@" > "$(dirname "$0")/args"
 if [ "$1" = check-syntax ]; then grep -q tapOnn "$2" && { echo "Invalid Command: tapOnn at /syntax-checker:3:9"; exit 1; }; echo OK; exit 0; fi
 out=""; while [ $# -gt 0 ]; do [ "$1" = --test-output-dir ] && out="$2"; shift; done
+out="$out/2026-01-01_000000"
+if [ -n "$STUB_CRASH" ]; then
+  mkdir -p "$out/crash-flow"
+  echo '[{"command":{"tapOnElement":{"selector":{"idRegex":"\${output.shared.addButton}"}}},"metadata":{"status":"RUNNING","depth":0}}]' > "$out/crash-flow/commands.json"
+  echo "Tap on id: \\\${output.shared.addButton}...maestro.js.JsEvaluationException: TypeError: Cannot read property 'addButton' of undefined"
+  echo "	at maestro.Orchestra.run(Orchestra.kt:1)"
+  exit 1
+fi
 mkdir -p "$out/sample-flow/screenshots"
 printf png > "$out/sample-flow/screenshots/step-003-tapOnElement-todo-add.png"
 cat > "$out/sample-flow/commands.json" <<'JSON'
@@ -72,6 +80,15 @@ test('a run is bound to the given simulator, passes env, and reports each step w
   assert.equal(flow.failure.step, 'tapOnElement todo-add');
   assert.match(flow.failure.error, /Element not found/);
   assert.ok(flow.failure.screenshot.endsWith('step-003-tapOnElement-todo-add.png'));
+});
+
+test('a step Maestro crashed in is reported with the error from its output', async (t) => {
+  const { tmp } = fixture(t);
+  process.env.STUB_CRASH = '1';
+  const run = await runFlows({ udid: 'SIM-1', flow: join(tmp, 'flows', 'good.yaml'), cwd: tmp });
+  const [flow] = run.flows;
+  assert.equal(flow.failure.step, 'tapOnElement ${output.shared.addButton}');
+  assert.match(flow.failure.error, /^maestro\.js\.JsEvaluationException: TypeError: Cannot read property 'addButton' of undefined$/);
 });
 
 test('a syntax check covers every flow in a folder and skips config.yaml', async (t) => {
