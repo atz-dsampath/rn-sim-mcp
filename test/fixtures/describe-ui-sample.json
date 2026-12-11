@@ -1,0 +1,134 @@
+{
+  "children": [
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "frame": {
+        "height": 24,
+        "width": 82,
+        "x": 160,
+        "y": 60
+      },
+      "help": null,
+      "hidden": false,
+      "identifier": null,
+      "label": "Todos",
+      "role": "AXStaticText",
+      "subrole": null,
+      "title": null,
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "frame": {
+        "height": 44,
+        "width": 44,
+        "x": 340,
+        "y": 56
+      },
+      "help": null,
+      "hidden": false,
+      "identifier": "todo-add",
+      "label": "Add todo",
+      "role": "AXButton",
+      "subrole": null,
+      "title": null,
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "frame": {
+        "height": 44,
+        "width": 370,
+        "x": 16,
+        "y": 120
+      },
+      "help": null,
+      "hidden": false,
+      "identifier": "todo-input",
+      "label": "New todo",
+      "role": "AXTextField",
+      "subrole": null,
+      "title": null,
+      "value": ""
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "frame": {
+        "height": 52,
+        "width": 370,
+        "x": 16,
+        "y": 180
+      },
+      "help": null,
+      "hidden": false,
+      "identifier": "todo-item-1",
+      "label": "Buy milk, not done",
+      "role": "AXButton",
+      "subrole": null,
+      "title": null,
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "frame": {
+        "height": 52,
+        "width": 370,
+        "x": 16,
+        "y": 240
+      },
+      "help": null,
+      "hidden": false,
+      "identifier": "todo-item-2",
+      "label": "Walk the dog, done",
+      "role": "AXButton",
+      "subrole": null,
+      "title": null,
+      "value": null
+    },
+    {
+      "children": [],
+      "enabled": true,
+      "focused": false,
+      "frame": {
+        "height": 44,
+        "width": 370,
+        "x": 16,
+        "y": 800
+      },
+      "help": null,
+      "hidden": false,
+      "identifier": "todo-clear",
+      "label": "Clear completed",
+      "role": "AXButton",
+      "subrole": null,
+      "title": null,
+      "value": null
+    }
+  ],
+  "enabled": true,
+  "focused": true,
+  "frame": {
+    "height": 874,
+    "width": 402,
+    "x": 0,
+    "y": 0
+  },
+  "help": null,
+  "hidden": false,
+  "identifier": null,
+  "label": "Sample Todos",
+  "role": "AXApplication",
+  "subrole": null,
+  "title": null,
+  "value": null
+}

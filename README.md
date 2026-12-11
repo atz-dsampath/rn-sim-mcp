@@ -26,7 +26,7 @@ codebase if you want to change something.
 
 ## Install
 
-Nothing to install. It runs on bare `node` with zero dependencies, so `npx` fetches one 15 kB tarball.
+Nothing to install. It runs on bare `node` with zero dependencies, so `npx` fetches one small tarball.
 
 **Claude Code**
 
@@ -62,10 +62,52 @@ Zero targets means the app is not connected.
 
 ### Configuration
 
-| Variable                | Effect                                                                       |
-| ----------------------- | ---------------------------------------------------------------------------- |
-| `METRO_URL`             | Metro origin, default `http://localhost:8081`. Must be a local origin.       |
-| `RN_SIM_MCP_NO_UPSTREAM` | Skip upstream composition and expose only this package's own tools.         |
+| Variable                     | Effect                                                                                  |
+| ---------------------------- | --------------------------------------------------------------------------------------- |
+| `METRO_URL`                  | Metro origin. Defaults to the leased slot's port, else `http://localhost:8081`. Must be local. |
+| `RN_SIM_MCP_NO_UPSTREAM`     | Skip upstream composition and expose only this package's own tools.                     |
+| `RN_SIM_MCP_POOL_DIR`        | Pool state, default `~/Library/Application Support/rn-sim-mcp`. Point it elsewhere for a scratch pool. |
+| `RN_SIM_MCP_BUILD_SLOTS`     | Build slot checkouts, default `~/Library/Developer/rn-sim-mcp/build-slots`.            |
+| `RN_SIM_MCP_DERIVED_DATA`    | Build slot DerivedData, default `~/Library/Developer/Xcode/DerivedData/rn-sim-mcp-<bundleId>-1`. |
+| `RN_SIM_MCP_SESSION`         | Session id for the shared-checkout check. Defaults to this server's pid.                |
+| `RN_SIM_MCP_PRESSURE`        | `1` or `0` overrides the macOS memory pressure reading.                                 |
+| `RN_SIM_MCP_RECORDINGS_DIR`  | Where `sim_record` saves story clips, default `~/Movies/rn-sim-mcp`.                    |
+
+### Project config: `rn-sim-mcp.json`
+
+The pool, launch, build slot and Maestro tools read app-specific values from `rn-sim-mcp.json` at the project root.
+Any folder inside the project finds it.
+
+```json
+{
+  "appRoot": "apps/mobile",
+  "bundleId": "com.example.myapp",
+  "scheme": "MyApp",
+  "workspace": "ios/MyApp.xcworkspace",
+  "packageManager": "pnpm",
+  "maestroDir": "apps/mobile/e2e",
+  "pool": { "maxSlots": 5, "basePort": 8201 }
+}
+```
+
+| Key              | Default                                     | Meaning                                                                 |
+| ---------------- | ------------------------------------------- | ----------------------------------------------------------------------- |
+| `appRoot`        | `.`                                         | Folder holding the app's `package.json` and `ios/`.                     |
+| `bundleId`       | required                                    | iOS bundle id. Required by every pool tool.                             |
+| `scheme`         | required for builds                         | Xcode scheme; the built app must be `<scheme>.app`.                     |
+| `workspace`      | required for builds                         | `.xcworkspace` path, relative to `appRoot`.                             |
+| `packageManager` | `npm`                                       | `npm`, `pnpm`, `yarn` or `bun`; picks the lockfile and install command. |
+| `nativeInputs`   | `<appRoot>/ios`, its `package.json`, the lockfile | Paths whose change means a native rebuild. `package.json` counts by its dependency sets only. |
+| `deviceType`     | newest iPhone Pro                           | Simulator device type for new slots, by name or identifier.             |
+| `maestroDir`     | project root                                | Where `maestro_run` and `maestro_check` resolve flow paths.             |
+| `pool.maxSlots`  | `5`                                         | Simulators in the pool.                                                 |
+| `pool.basePort`  | `8201`                                      | Metro port of slot 1; slot n gets `basePort + n - 1`.                   |
+| `pool.warmFree`  | `1`                                         | Free simulators kept booted.                                            |
+| `pool.stealAfterMinutes` | `60`                                | Idle time after which a full pool may take a slot.                      |
+| `pool.releaseAfterMinutes` | `240`                             | Idle time after which a slot is released.                               |
+| `pool.pressureIdleMinutes` | `60`                              | Under memory pressure, held simulators idle this long are shut down. `0` turns it off. |
+
+`rn-sim-mcp prep`, run from inside the project, installs dependencies ahead of time, for a session-start hook to run in the background.
 
 ## Why compose instead of fork
 
@@ -141,6 +183,42 @@ using it rather than by reading this file.
 | `ui_layout_audit`      | Zero-size elements, tap targets under 44pt after hitSlop, horizontal overflow |
 | `ui_check_alignment`   | Whether elements share an edge, to a tolerance, as a number                   |
 
+### Simulator sidecar (this package, needs [baguette](https://tddworks.github.io/baguette/))
+
+| Tool            | Use it for                                                                                   |
+| --------------- | -------------------------------------------------------------------------------------------- |
+| `sim_network`   | Offline, latency or a network profile on one simulator. `relaunch: true` once to arm the app |
+| `sim_record`    | H.264 recording at half resolution, `start` and `stop`                                       |
+| `ui_focus`      | Which element has native focus, and whether the keyboard is up                                |
+| `ui_pinch`      | Two-finger pinch, which idb cannot do                                                         |
+| `sim_live_view` | Stream the simulator to a local browser page                                                  |
+
+`ui_tap`, `ui_swipe` and `ui_type` take `verify: true` to prove the input reached the app, from backboardd's touch log, plus whether the screen changed or the field reads back the text.
+
+### Simulator pool (this package, needs `rn-sim-mcp.json`)
+
+| Tool              | Use it for                                                                                        |
+| ----------------- | ------------------------------------------------------------------------------------------------- |
+| `sim_up`          | Lease a pooled simulator for this checkout, boot it, install the pooled build when its native key matches |
+| `sim_launch`      | Deps, native build, Metro on the slot's port and the app pointed at it, skipping steps whose inputs have not moved. `force: ["deps","app","pods"]` |
+| `sim_build_slot`  | Build in one fixed-path checkout so Xcode stays incremental; `status` shows the last five failures |
+| `sim_pool_status` | Slots, holders, idle time, memory pressure and the latest build failure                           |
+| `sim_down`        | Stop this checkout's Metro, quit the app, hand the slot back                                      |
+
+A slot is one simulator paired with one Metro port, and its name ends in ` · P<n> :<port>`.
+Once a checkout holds a slot, every other tool defaults to that simulator and its Metro, so two sessions on one Mac never drive each other's simulator.
+A second live session in the same checkout is refused, since one working tree and one Metro cannot serve two branches; pass `takeover: true` once the other is done.
+The pool reaps on every call: deleted worktrees and slots idle past `releaseAfterMinutes` are released, and free simulators beyond `warmFree` are shut down.
+
+### Maestro (this package, needs [Maestro](https://maestro.dev) and Java 17)
+
+| Tool            | Use it for                                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------------------ |
+| `maestro_run`   | Run a flow or folder on the leased simulator only, with `env`. Returns per-step status and the deepest failing step with its screenshot |
+| `maestro_check` | Syntax-check a flow or every flow in a folder, without a device                                        |
+
+Java 17 comes from `JAVA_HOME` or Homebrew `openjdk@17`.
+
 ### Proxied
 
 `session_show_defaults`, `session_set_defaults`, `list_sims`, `list_schemes`, `build_sim`, `build_run_sim`, `test_sim`, `launch_app_sim`, `stop_app_sim`, `open_sim`, `snapshot_ui`, `screenshot` from XcodeBuildMCP.
@@ -174,6 +252,9 @@ Every one of these is a good place to contribute, and most are filed as issues.
 - `rn_component_tree` walks React internals through the DevTools hook, so a React major upgrade can break it.
 - CDP `Network` domain needs React Native 0.83, so network inspection is not agent-readable below that.
 - macOS and iOS only. Android and the emulator are unimplemented rather than impossible, and the CDP layer would largely carry over.
+- The pool decides a holder is still active from its lease and git activity only; it does not read any agent's chat history.
+- `sim_launch` starts Metro with `npx react-native start`. Expo and custom Metro wrappers are not detected yet.
+- `maestro_check` starts one JVM per file, about ten seconds each.
 
 ## Roadmap
 
@@ -210,14 +291,14 @@ about a React Native version that behaves differently all count.
 ```bash
 git clone https://github.com/atz-dsampath/rn-sim-mcp.git
 cd rn-sim-mcp
-npm test          # protocol contract and CDP deadlines, no simulator needed
+npm test          # protocol contract, CDP deadlines and unit tests, no simulator needed
 npm run smoke     # full surface against a booted simulator
 ```
 
 There is no install step and no build. `npm test` needs no network, Xcode or simulator, so you can work on
 most of this from any machine.
 
-[CONTRIBUTING.md](CONTRIBUTING.md) has a tour of the eight modules, an explanation of why the MCP transport is
+[CONTRIBUTING.md](CONTRIBUTING.md) has a tour of the modules, an explanation of why the MCP transport is
 hand-rolled, and what to expect on a pull request.
 See also the [Code of Conduct](CODE_OF_CONDUCT.md).
 

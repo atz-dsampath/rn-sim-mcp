@@ -45,3 +45,6 @@ export function truncate(value) {
  * the same call with different flags just to confirm the zero is real.
  */
 export const empty = (subject, context) => `0 ${subject}${context ? ` (${context})` : ''}`;
+
+// Upstreams and child processes can reject with non-Error values; reading .message off those would throw.
+export const errorMessage = (error) => (error instanceof Error ? error.message : String(error));

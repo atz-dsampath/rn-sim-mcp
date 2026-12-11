@@ -11,6 +11,8 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 
 const entry = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'index.mjs');
 
@@ -22,6 +24,18 @@ const EXPECTED_TOOLS = [
   'sim_screenshot_hires',
   'ui_layout_audit',
   'ui_check_alignment',
+  'sim_network',
+  'sim_record',
+  'ui_focus',
+  'ui_pinch',
+  'sim_live_view',
+  'sim_up',
+  'sim_down',
+  'sim_pool_status',
+  'sim_launch',
+  'sim_build_slot',
+  'maestro_run',
+  'maestro_check',
 ];
 
 let failures = 0;
@@ -35,10 +49,11 @@ function check(label, condition, detail = '') {
   console.log(`  FAIL  ${label}${detail ? ` - ${detail}` : ''}`);
 }
 
+const poolDir = mkdtempSync(join(tmpdir(), 'rn-sim-mcp-contract-'));
 const client = new UpstreamClient({
   command: process.execPath,
   args: [entry],
-  env: { RN_SIM_MCP_NO_UPSTREAM: '1' },
+  env: { RN_SIM_MCP_NO_UPSTREAM: '1', RN_SIM_MCP_POOL_DIR: poolDir },
 });
 
 await client.start();
@@ -70,6 +85,15 @@ check('the error names the fix', missingArgText.includes('help:'), missingArgTex
 
 const unknown = await client.callTool('does_not_exist', {});
 check('an unknown tool is an error', unknown?.isError === true);
+
+console.log('\npool contract');
+const text = (res) => res?.content?.find((part) => part.type === 'text')?.text ?? '';
+const noLease = await client.callTool('sim_launch', { worktree: poolDir });
+check('sim_launch without a lease is an error that names sim_up', noLease?.isError === true && text(noLease).includes('sim_up'), text(noLease));
+const unbound = await client.callTool('maestro_run', { flow: 'flow.yaml' });
+check('maestro_run without a lease is refused rather than run on another simulator', unbound?.isError === true && text(unbound).includes('sim_up'), text(unbound));
+const nothingHeld = await client.callTool('sim_down', { worktree: poolDir });
+check('sim_down without a lease says nothing was held', !nothingHeld?.isError && /0 slots/.test(text(nothingHeld)), text(nothingHeld));
 
 await client.close();
 

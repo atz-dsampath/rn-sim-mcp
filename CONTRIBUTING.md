@@ -25,16 +25,18 @@ npm run smoke
 
 | Command | Needs a simulator | What it proves |
 | ------- | ----------------- | -------------- |
-| `npm test` | no | The server speaks MCP correctly, exposes the expected tools, and errors the way it promises. Also stands up a fake Metro to prove a silent debug socket rejects on its own deadline instead of hanging. |
+| `npm test` | no | The server speaks MCP correctly, exposes the expected tools, and errors the way it promises. Also stands up a fake Metro to prove a silent debug socket rejects on its own deadline, and runs the unit tests in `test/` with stub `baguette`, `maestro`, `xcodebuild` and package manager binaries. |
 | `npm run smoke` | yes | The full composed surface against a real booted simulator, including the upstream servers. |
 
 `npm test` gates every pull request, so keep it passing. If you are adding behaviour that can be proven without
-a simulator, add it to `scripts/contract.mjs`. If it can only be seen against a real device, `scripts/smoke.mjs`
-is the place.
+a simulator, add a `node:test` file under `test/`, or a protocol check to `scripts/contract.mjs`. If it can only be
+seen against a real device, `scripts/smoke.mjs` is the place.
+
+Write the failing test first and commit it on its own, then the change that turns it green.
 
 ## Tour of the code
 
-Eight modules, all in `src/`, all plain `.mjs`:
+All in `src/`, all plain `.mjs`:
 
 | File | What it does |
 | ---- | ------------ |
@@ -43,13 +45,22 @@ Eight modules, all in `src/`, all plain `.mjs`:
 | `upstream.mjs` | Spawns XcodeBuildMCP and ios-simulator-mcp, and the allowlist deciding which of their tools are exposed. |
 | `cdp.mjs` | The Chrome DevTools Protocol bridge to the running app. Everything `rn_` rides this. |
 | `capture.mjs` | Screenshots via `simctl`, plus the geometry maths behind `ui_layout_audit` and `ui_check_alignment`. |
+| `baguette.mjs` | The baguette CLI sidecar: network conditioning, recording, focus, pinch and live view. |
+| `verify.mjs` | Proof that input reached the app, read from backboardd's touch log. |
+| `config.mjs` | Reads `rn-sim-mcp.json`, and the git-derived keys that say whether dependencies or native code moved. |
+| `pool.mjs` | The simulator pool: pure lease and reap decisions first, then the state file, lock and simctl calls. |
+| `launch.mjs` | `sim_launch`: dependencies, native build, Metro on the slot's port, and the app pointed at it. |
+| `build-slot.mjs` | The fixed-path checkout every native build runs in, with its self-heal retries and failure logs. |
+| `maestro.mjs` | Runs and syntax-checks Maestro flows, and finds Java 17. |
 | `format.mjs` | Response shaping: results, errors, empty states, truncation. |
 | `toon.mjs` | The TOON encoder. |
 | `meta.mjs` | Name and version, read from `package.json`. |
 
 ## House rules
 
-**No dependencies.** This is deliberate, not an oversight. It means `npx` fetches one small tarball, there is
+**No project specifics.** App names, bundle ids, ports and paths belong in the project's `rn-sim-mcp.json`, never in `src/`.
+
+**No runtime dependencies.** This is deliberate, not an oversight. It means `npx` fetches one small tarball, there is
 no build step, and nothing can drift out of date. A pull request that adds a dependency needs to argue why the
 alternative is worse, and the bar is high. Node's built-ins have covered everything so far, including the
 WebSocket client and the MCP transport itself.

@@ -1,6 +1,6 @@
 {
   "name": "rn-sim-mcp",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "MCP server for React Native iOS simulator work. Composes XcodeBuildMCP and ios-simulator-mcp behind one curated tool surface, and adds the React component tree, resolved styles and layout audit tools neither of them has.",
   "keywords": [
     "mcp",
@@ -42,7 +42,7 @@
   ],
   "scripts": {
     "start": "node src/index.mjs",
-    "test": "node scripts/contract.mjs && node scripts/cdp-timeout.mjs",
+    "test": "node scripts/contract.mjs && node scripts/cdp-timeout.mjs && node --test 'test/*.test.mjs'",
     "smoke": "node scripts/smoke.mjs"
   },
   "publishConfig": {

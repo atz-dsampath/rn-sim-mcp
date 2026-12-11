@@ -116,9 +116,10 @@ export class UpstreamClient {
   #nextId = 0;
   #buffer = '';
 
-  constructor({ command, args = [], env = {}, timeoutMs = 180_000 }) {
+  constructor({ command, args = [], env = {}, timeoutMs = 180_000, onExit }) {
     this.spec = { command, args, env };
     this.timeoutMs = timeoutMs;
+    this.onExit = onExit;
   }
 
   async start() {
@@ -127,11 +128,19 @@ export class UpstreamClient {
       stdio: ['pipe', 'pipe', 'ignore'],
     });
 
-    this.#child.on('exit', () => {
-      for (const { reject } of this.#pending.values()) reject(new Error('Upstream server exited.'));
+    const fail = (error) => {
+      for (const { reject, timer } of this.#pending.values()) {
+        clearTimeout(timer);
+        reject(error);
+      }
       this.#pending.clear();
       this.#child = null;
-    });
+      this.onExit?.();
+    };
+    this.#child.on('exit', () => fail(new Error('Upstream server exited.')));
+    // A missing binary surfaces as 'error', not 'exit'; unhandled it would crash this server.
+    this.#child.on('error', (error) => fail(new Error(`Could not start ${this.spec.command}: ${error.message}`)));
+    this.#child.stdin.on('error', () => {});
 
     this.#child.stdout.setEncoding('utf8');
     this.#child.stdout.on('data', (chunk) => this.#consume(chunk));
@@ -142,7 +151,8 @@ export class UpstreamClient {
         capabilities: {},
         clientInfo: { name: NAME, version: VERSION },
       });
-    } catch {
+    } catch (error) {
+      if (!this.#child) throw error;
       await this.#request('initialize', {
         protocolVersion: FALLBACK_PROTOCOL_VERSION,
         capabilities: {},

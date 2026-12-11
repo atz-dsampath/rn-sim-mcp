@@ -29,10 +29,20 @@ async function readPngSize(path) {
   }
 }
 
-export async function screenshotHiRes({ outPath, simulatorId = 'booted' } = {}) {
-  const target = outPath ?? join(await mkdtemp(join(tmpdir(), 'rn-sim-mcp-')), 'screen.png');
-  await run('xcrun', ['simctl', 'io', simulatorId, 'screenshot', '--type=png', target]);
-  return { path: target, ...(await readPngSize(target)) };
+export async function screenshotHiRes({ outPath, simulatorId = 'booted', scale = 'native', pointSize } = {}) {
+  if (scale !== 'points') {
+    const target = outPath ?? join(await mkdtemp(join(tmpdir(), 'rn-sim-mcp-')), 'screen.png');
+    await run('xcrun', ['simctl', 'io', simulatorId, 'screenshot', '--type=png', target]);
+    return { path: target, ...(await readPngSize(target)) };
+  }
+  if (!pointSize?.width) throw new Error('Could not read the screen size in points from the accessibility tree.');
+  const dir = await mkdtemp(join(tmpdir(), 'rn-sim-mcp-'));
+  const png = join(dir, 'screen.png');
+  const target = outPath ?? join(dir, 'screen-points.jpg');
+  await run('xcrun', ['simctl', 'io', simulatorId, 'screenshot', '--type=png', png]);
+  const { width, height } = pointSize;
+  await run('sips', ['-z', String(height), String(width), '-s', 'format', 'jpeg', '-s', 'formatOptions', '80', png, '--out', target]);
+  return { path: target, width, height, scale: '1px = 1pt, so accessibility frames map straight onto pixels' };
 }
 
 /**
@@ -43,7 +53,7 @@ export async function screenshotHiRes({ outPath, simulatorId = 'booted' } = {}) 
  * The accessibility dump is a nested tree, so it has to be flattened before any of this means anything.
  * Frames are absolute, which is what makes cross-branch alignment checks possible.
  */
-function flattenTree(node, out = []) {
+export function flattenTree(node, out = []) {
   if (Array.isArray(node)) {
     for (const child of node) flattenTree(child, out);
     return out;
@@ -62,6 +72,8 @@ function normalizeElements(raw) {
       if ([x, y, width, height].some((v) => typeof v !== 'number')) return null;
       return {
         id: el.AXUniqueId ?? el.AXLabel ?? el.type ?? 'unknown',
+        // RN writes testID to accessibilityIdentifier, which idb reports as AXUniqueId.
+        testID: el.AXUniqueId || null,
         label: el.AXLabel ?? null,
         type: el.type ?? el.role_description ?? null,
         enabled: el.enabled !== false,
@@ -81,8 +93,10 @@ const INTERACTIVE_TYPES = new Set(['Button', 'Link', 'TextField', 'SecureTextFie
  * @param {{ minTapTarget?: number, screenWidth?: number, hitSlop?: Record<string, {top:number,bottom:number,left:number,right:number}> }} options
  */
 export function auditLayout(describeAllOutput, options = {}) {
-  const { minTapTarget = 44, screenWidth, hitSlop = {} } = options;
+  const { minTapTarget = 44, hitSlop = {} } = options;
   const elements = normalizeElements(describeAllOutput);
+  // The accessibility root spans the viewport, so overflow is checked even when no width is passed.
+  const screenWidth = options.screenWidth ?? elements.find((el) => el.type === 'Application')?.width ?? null;
   const findings = [];
 
   for (const el of elements) {
@@ -91,8 +105,19 @@ export function auditLayout(describeAllOutput, options = {}) {
       continue;
     }
 
+    if (INTERACTIVE_TYPES.has(el.type) && el.enabled && !el.label) {
+      findings.push({
+        rule: 'unlabeled',
+        severity: 'error',
+        element: el.id,
+        detail: `${el.type} with no accessibility label, so VoiceOver has nothing to announce`,
+      });
+    }
+
     if (INTERACTIVE_TYPES.has(el.type) && el.enabled) {
-      const slop = hitSlop[el.id];
+      // hitSlop is keyed by testID. Falling back to id would let a label that happens to equal some
+      // other testID borrow that element's slop.
+      const slop = el.testID ? hitSlop[el.testID] : undefined;
       const touchWidth = el.width + (slop ? slop.left + slop.right : 0);
       const touchHeight = el.height + (slop ? slop.top + slop.bottom : 0);
       const short = Math.min(touchWidth, touchHeight);
@@ -108,14 +133,15 @@ export function auditLayout(describeAllOutput, options = {}) {
       }
     }
 
-    // Only horizontal overflow is meaningful. Content below the fold is normal in a scroll view, so a
-    // vertical bounds check would report the whole screen and train everyone to ignore this tool.
-    if (typeof screenWidth === 'number' && (el.x < 0 || el.x + el.width > screenWidth)) {
+    // Only an element the viewport edge cuts through counts. One wholly outside it is scrolled out of view, like the
+    // rest of a tab row or the screen below the fold, and flagging that would train everyone to ignore this tool.
+    const right = el.x + el.width;
+    if (typeof screenWidth === 'number' && el.x < screenWidth && right > 0 && (el.x < 0 || right > screenWidth)) {
       findings.push({
         rule: 'horizontal-overflow',
         severity: 'error',
         element: el.id,
-        detail: `spans ${el.x} to ${el.x + el.width} against a ${screenWidth}pt viewport`,
+        detail: `spans ${el.x} to ${right} against a ${screenWidth}pt viewport`,
       });
     }
   }
@@ -127,17 +153,21 @@ export function auditLayout(describeAllOutput, options = {}) {
     unique.set(`${finding.rule}::${finding.element}`, finding);
   }
 
-  return { inspected: elements.length, findings: [...unique.values()] };
+  return { inspected: elements.length, screenWidth, findings: [...unique.values()] };
 }
 
 /**
  * Answers "are these on the same line" without anyone squinting at a screenshot.
  */
 export function checkAlignment(describeAllOutput, { ids = [], axis = 'y', tolerance = 1 } = {}) {
-  const elements = normalizeElements(describeAllOutput).filter((el) => ids.includes(el.id));
-  const missing = ids.filter((id) => !elements.some((el) => el.id === id));
-  if (elements.length < 2) {
-    return { aligned: null, reason: 'Need at least two resolvable elements.', missing, found: elements };
+  // Callers pass whatever they have to hand, a testID or the visible label.
+  const matches = (el, id) => id === el.id || id === el.testID || id === el.label;
+  const elements = normalizeElements(describeAllOutput).filter((el) => ids.some((id) => matches(el, id)));
+  const missing = ids.filter((id) => !elements.some((el) => matches(el, id)));
+  // An id that did not resolve leaves the question unanswered, so it can never come back as aligned.
+  if (elements.length < 2 || missing.length) {
+    const reason = missing.length ? `Not on screen: ${missing.join(', ')}.` : 'Need at least two resolvable elements.';
+    return { aligned: null, reason, missing, found: elements };
   }
 
   const edge = (el) => (axis === 'y' ? el.y : el.x);
