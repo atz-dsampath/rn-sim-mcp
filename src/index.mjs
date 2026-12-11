@@ -17,10 +17,31 @@ import { componentTree, evaluate, hitSlopMap, listTargets, stylesFor } from './c
 import { empty, errorMessage, failure, result, truncate } from './format.mjs';
 import { serveStdio } from './jsonrpc.mjs';
 import { NAME, VERSION } from './meta.mjs';
+import { buildInSlot, slotStatus } from './build-slot.mjs';
+import { loadConfig, nativeKey, requireConfig } from './config.mjs';
+import { installDeps, launch } from './launch.mjs';
+import { acquire, leaseFor, poolStatus, release } from './pool.mjs';
 import { callUpstream, describeAll, listUpstreamTools, resolveUdid, shutdown, uniqueDeviceName } from './upstream.mjs';
 import { classifyContacts, contactsSince, describeDelivery, treeHash } from './verify.mjs';
 
 const DEFAULT_LIST_LIMIT = 50;
+const NO_LEASE_HELP = 'Run sim_up first to lease a simulator for this checkout';
+
+// The checkout this server works for. sim_up sets it; tools then default to its lease's simulator and Metro.
+let worktree = process.cwd();
+const lease = () => leaseFor(worktree);
+const udidFor = (explicit) => resolveUdid(explicit ?? lease()?.udid);
+const metro = () => {
+  const held = lease();
+  return { metroUrl: process.env.METRO_URL ?? (held ? `http://localhost:${held.port}` : undefined) };
+};
+const projectConfig = () => {
+  try {
+    return loadConfig(worktree);
+  } catch {
+    return null;
+  }
+};
 const NO_METRO_HELP = 'Start Metro with `npx react-native start`, or set METRO_URL if it runs on another port';
 const NO_APP_HELP = 'Launch the app, then run rn_debug_targets to confirm it is attached to Metro';
 
@@ -197,11 +218,58 @@ const NATIVE_TOOLS = [
       },
     },
   },
+  {
+    name: 'sim_up',
+    description:
+      'Lease a pooled simulator for this checkout: boots it, installs the pooled build when the native key matches, and names it after the branch. Every other tool then defaults to this simulator and its Metro port. Needs rn-sim-mcp.json at the project root.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        worktree: { type: 'string', description: 'Checkout path. Defaults to the server working directory.' },
+        label: { type: 'string', description: '2 to 4 words naming the work, when the branch carries no ticket key.' },
+        takeover: { type: 'boolean', description: "Take the checkout's simulator from another live session." },
+      },
+    },
+  },
+  {
+    name: 'sim_down',
+    description: "Release this checkout's simulator: stops its Metro, quits the app, and hands the slot back to the pool.",
+    inputSchema: { type: 'object', properties: { worktree: { type: 'string', description: 'Defaults to the checkout sim_up used.' } } },
+  },
+  {
+    name: 'sim_pool_status',
+    description: 'Every pooled simulator: holder, state, idle time and port, plus memory pressure and the latest build slot failure.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'sim_launch',
+    description:
+      "Get the app running on the leased simulator against this checkout's Metro. Skips each step whose inputs (lockfile, native files, uncommitted and untracked changes) have not moved, so a JS-only change takes seconds.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        worktree: { type: 'string', description: 'Defaults to the checkout sim_up used.' },
+        force: { type: 'array', items: { type: 'string', enum: ['deps', 'app', 'pods'] }, description: 'Redo these steps regardless. pods runs pod install in the worktree.' },
+      },
+    },
+  },
+  {
+    name: 'sim_build_slot',
+    description:
+      'The shared native build slot. build compiles this checkout in a fixed-path checkout so Xcode stays incremental, then installs on the leased simulator. status shows its source, lock and the last five failures.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['build', 'status'], description: 'Defaults to status.' },
+        worktree: { type: 'string', description: 'Defaults to the checkout sim_up used.' },
+      },
+    },
+  },
 ];
 
 async function componentTreeTool(args) {
   const { limit = DEFAULT_LIST_LIMIT, includePath = false } = args;
-  const tree = await componentTree({ onlyTestIds: args.onlyTestIds ?? true, bundleId: args.bundleId });
+  const tree = await componentTree({ onlyTestIds: args.onlyTestIds ?? true, bundleId: args.bundleId, ...metro() });
   if (tree.error) return failure(tree.error, connectionHelp(tree.error));
 
   const total = tree.count;
@@ -227,7 +295,7 @@ async function componentTreeTool(args) {
 async function stylesTool(args) {
   if (!args.testID) return failure('testID is required', 'Run rn_component_tree to list the testIDs on screen');
 
-  const found = await stylesFor(args.testID, { bundleId: args.bundleId });
+  const found = await stylesFor(args.testID, { bundleId: args.bundleId, ...metro() });
   if (found.error) return failure(found.error, connectionHelp(found.error));
 
   if (!found.count) {
@@ -254,7 +322,7 @@ async function stylesTool(args) {
 }
 
 async function layoutAuditTool(args) {
-  const udid = await resolveUdid(args.udid);
+  const udid = await udidFor(args.udid);
   const elements = await describeAll(udid);
 
   // Best effort: without Metro, or without a Metro target on this exact sim, hitSlop stays unresolved.
@@ -262,7 +330,7 @@ async function layoutAuditTool(args) {
   let hitSlopResolved = true;
   let hitSlopFailure;
   try {
-    hitSlop = await hitSlopMap({ deviceName: await uniqueDeviceName(udid) });
+    hitSlop = await hitSlopMap({ deviceName: await uniqueDeviceName(udid), ...metro() });
   } catch (error) {
     hitSlopResolved = false;
     hitSlopFailure = errorMessage(error);
@@ -289,7 +357,7 @@ async function layoutAuditTool(args) {
 async function alignmentTool(args) {
   if (!args.ids?.length) return failure('ids is required', 'Run rn_component_tree to list the testIDs on screen');
 
-  const check = checkAlignment(await describeAll(args.udid), args);
+  const check = checkAlignment(await describeAll(await udidFor(args.udid)), args);
   if (check.aligned === null) {
     return result({ alignment: check.reason, missing: check.missing }, [
       'Run ui_layout_audit to see which elements are actually on screen',
@@ -305,7 +373,7 @@ async function alignmentTool(args) {
 }
 
 async function debugTargetsTool() {
-  const targets = await listTargets();
+  const targets = await listTargets(metro().metroUrl);
   if (!targets.length) {
     return result({ targets: empty('debug targets attached', 'Metro is up but no app is connected') }, [
       'Launch the app on the simulator, then run this again',
@@ -324,10 +392,10 @@ const VERIFIABLE = new Set(['ui_tap', 'ui_swipe', 'ui_type']);
 
 // Delivery alone does not prove the app reacted, so taps and swipes also report a tree diff.
 async function callVerified(upstreamKey, name, args) {
-  const udid = await resolveUdid(args.udid);
+  const udid = await udidFor(args.udid);
   const since = Date.now();
   const before = name === 'ui_type' ? null : treeHash(await describeAll(udid));
-  const upstream = await callUpstream(upstreamKey, name, args);
+  const upstream = await callUpstream(upstreamKey, name, { ...args, udid });
   if (upstream.isError) return upstream;
 
   let check;
@@ -343,17 +411,59 @@ async function callVerified(upstreamKey, name, args) {
 const rootFrame = (elements) => elements.find((el) => el.type === 'Application')?.frame;
 
 async function recordTool(args) {
-  const udid = await resolveUdid(args.udid);
+  const udid = await udidFor(args.udid);
   if (args.action === 'stop') return result(await recordStop(udid));
   if (args.action !== 'start') return failure('action must be start or stop', 'sim_record with action: "start"');
   return result(await recordStart(udid, args), ['Run sim_record with action: "stop" to finish the file']);
 }
 
 async function pinchTool(args) {
-  const udid = await resolveUdid(args.udid);
+  const udid = await udidFor(args.udid);
   const since = Date.now();
   await pinch(udid, args);
   return result(args.verify ? { pinch: 'sent', delivered: await delivered(udid, since, true) } : { pinch: 'sent' });
+}
+
+async function upTool(args) {
+  worktree = args.worktree ?? worktree;
+  const config = requireConfig(loadConfig(worktree), ['bundleId']);
+  const got = await acquire({ worktree, config, label: args.label, takeover: args.takeover, key: nativeKey(config) });
+  return result(got, ['Run sim_launch to get the app running on it', 'Run sim_down when done']);
+}
+
+async function downTool(args) {
+  const released = await release({ worktree: args.worktree ?? worktree });
+  if (!released) return result({ released: empty('slots held', `by ${args.worktree ?? worktree}`) });
+  return result({ released });
+}
+
+async function statusTool() {
+  const config = projectConfig();
+  const { slots, reaped } = await poolStatus(config);
+  const failure = config ? (await slotStatus(config)).latestFailure : null;
+  return result({
+    memoryPressure: reaped.pressure,
+    reaped: `${reaped.released} released, ${reaped.shutDown} shut down, ${reaped.parked} parked`,
+    slots: slots.length ? slots : empty('pooled simulators', 'sim_up creates the first'),
+    latestBuildFailure: failure ? `${failure.step}: ${failure.error} (${failure.log})` : 'none',
+  });
+}
+
+async function launchTool(args) {
+  const tree = args.worktree ?? worktree;
+  const held = leaseFor(tree);
+  if (!held) return failure(`${tree} holds no simulator`, NO_LEASE_HELP);
+  const config = requireConfig(loadConfig(tree), ['bundleId', 'scheme', 'workspace']);
+  return result(await launch({ worktree: tree, config, lease: held, force: args.force }), ['Run rn_component_tree to see what is on screen']);
+}
+
+async function buildSlotTool(args) {
+  const tree = args.worktree ?? worktree;
+  const config = requireConfig(loadConfig(tree), ['bundleId', 'scheme', 'workspace']);
+  if (args.action !== 'build') return result(await slotStatus(config));
+  const held = leaseFor(tree);
+  if (!held) return failure(`${tree} holds no simulator`, NO_LEASE_HELP);
+  return result(await buildInSlot({ worktree: tree, config, udid: held.udid }));
 }
 
 async function handleNativeTool(name, args = {}) {
@@ -364,27 +474,37 @@ async function handleNativeTool(name, args = {}) {
       return stylesTool(args);
     case 'rn_eval':
       if (!args.expression) return failure('expression is required', 'rn_eval with expression: "<javascript>"');
-      return result(truncate(await evaluate(args.expression, { bundleId: args.bundleId })));
+      return result(truncate(await evaluate(args.expression, { bundleId: args.bundleId, ...metro() })));
     case 'rn_debug_targets':
       return debugTargetsTool();
     case 'sim_screenshot_hires': {
       // simctl's "booted" picks one of several booted simulators, which can be another session's.
-      const simulatorId = await resolveUdid(args.simulatorId ?? args.udid);
+      const simulatorId = await udidFor(args.simulatorId ?? args.udid);
       const pointSize = args.scale === 'points' ? rootFrame(await describeAll(simulatorId)) : undefined;
       return result({ screenshot: await screenshotHiRes({ ...args, simulatorId, pointSize }) });
     }
     case 'sim_network': {
       const conditioned = args.mode && !['status', 'clear'].includes(args.mode);
-      return result(await network(await resolveUdid(args.udid), args), conditioned ? ['Run sim_network with mode: "clear" when done'] : []);
+      return result(await network(await udidFor(args.udid), { bundleId: projectConfig()?.bundleId, ...args }), conditioned ? ['Run sim_network with mode: "clear" when done'] : []);
     }
     case 'sim_record':
       return recordTool(args);
     case 'ui_focus':
-      return result(focusSummary(await describeUi(await resolveUdid(args.udid))));
+      return result(focusSummary(await describeUi(await udidFor(args.udid))));
     case 'ui_pinch':
       return pinchTool(args);
     case 'sim_live_view':
-      return result(await liveView(await resolveUdid(args.udid), args.action));
+      return result(await liveView(await udidFor(args.udid), args.action));
+    case 'sim_up':
+      return upTool(args);
+    case 'sim_down':
+      return downTool(args);
+    case 'sim_pool_status':
+      return statusTool();
+    case 'sim_launch':
+      return launchTool(args);
+    case 'sim_build_slot':
+      return buildSlotTool(args);
     case 'ui_layout_audit':
       return layoutAuditTool(args);
     case 'ui_check_alignment':
@@ -392,6 +512,12 @@ async function handleNativeTool(name, args = {}) {
     default:
       return null;
   }
+}
+
+// `rn-sim-mcp prep` installs what Metro needs ahead of time, for a session-start hook to run in the background.
+if (process.argv[2] === 'prep') {
+  await installDeps(loadConfig());
+  process.exit(0);
 }
 
 serveStdio({
@@ -414,8 +540,10 @@ serveStdio({
         return failure(match.description, 'Call tools/list again to retry starting it, or restart this MCP server');
       }
 
-      if (args?.verify && VERIFIABLE.has(name)) return await callVerified(match._upstream, name, args);
-      return await callUpstream(match._upstream, name, args);
+      // idb would otherwise drive the first booted simulator, which can be another session's.
+      const forwarded = match._upstream === 'simulator' ? { ...args, udid: args?.udid ?? lease()?.udid } : args;
+      if (args?.verify && VERIFIABLE.has(name)) return await callVerified(match._upstream, name, forwarded);
+      return await callUpstream(match._upstream, name, forwarded);
     } catch (error) {
       const message = errorMessage(error);
       return failure(message, connectionHelp(message));
