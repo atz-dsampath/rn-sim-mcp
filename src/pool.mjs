@@ -4,7 +4,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -366,13 +366,22 @@ async function reapLocked(pool, sims, config) {
 // Pool calls run outside a project too, so slots for other apps are left out rather than refused.
 const forBundle = (pool, bundleId) => ({ slots: pool.slots.filter((s) => s.bundleId === bundleId) });
 
+// Reads device folders rather than asking simctl, which cannot answer for a shut-down simulator.
 async function seedApp(slot, sims) {
-  for (const [udid, sim] of sims) {
-    if (udid === slot.udid || sim.state !== 'Booted') continue;
-    const app = await appContainer(udid, slot.bundleId);
-    if (app) return app;
+  const devices = join(homedir(), 'Library', 'Developer', 'CoreSimulator', 'Devices');
+  const found = [];
+  for (const udid of sims.keys()) {
+    const apps = join(devices, udid, 'data', 'Containers', 'Bundle', 'Application');
+    if (udid === slot.udid || !existsSync(apps)) continue;
+    for (const container of readdirSync(apps)) {
+      const app = readdirSync(join(apps, container)).find((f) => f.endsWith('.app'));
+      if (!app) continue;
+      const plist = join(apps, container, app, 'Info.plist');
+      const { stdout } = await run('plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plist]).catch(() => ({ stdout: '' }));
+      if (stdout.trim() === slot.bundleId) found.push({ path: join(apps, container, app), mtime: statSync(plist).mtimeMs });
+    }
   }
-  return null;
+  return found.sort((a, b) => b.mtime - a.mtime)[0]?.path ?? null;
 }
 
 /**

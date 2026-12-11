@@ -95,6 +95,13 @@ async function pinPort(udid, bundleId, port) {
   await simctl(['spawn', udid, 'defaults', 'write', bundleId, 'RCT_jsLocation', `localhost:${port}`]);
 }
 
+// The app gives up on a bundle after 60s and a cold Metro can take minutes, so the bundle is built first.
+async function warmBundle(port) {
+  const res = await fetch(`http://localhost:${port}/index.bundle?platform=ios&dev=true&minify=false`, { signal: AbortSignal.timeout(15 * 60_000) });
+  await res.arrayBuffer();
+  if (!res.ok) throw new Error(`Metro on ${port} could not build the bundle (${res.status}).`);
+}
+
 async function attached(port, deviceName) {
   const targets = await listTargets(`http://localhost:${port}`).catch(() => []);
   return targets.some((t) => t.deviceName === deviceName);
@@ -140,6 +147,7 @@ export async function launch({ worktree, config, lease, force }) {
   }
   if (plan.build || plan.metro === 'start' || !(await attached(port, deviceName))) {
     await timed('app', 'launched against this Metro', async () => {
+      await warmBundle(port);
       await pinPort(udid, bundleId, port);
       await simctl(['terminate', udid, bundleId]).catch(() => {});
       await simctl(['launch', udid, bundleId]);
