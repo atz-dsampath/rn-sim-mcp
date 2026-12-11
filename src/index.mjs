@@ -500,7 +500,8 @@ async function maestroRunTool(args) {
   const held = lease();
   if (!held) return failure(`${worktree} holds no simulator, and Maestro only runs on this checkout's own`, NO_LEASE_HELP);
   const run = await runFlows({ udid: held.udid, flow: args.flow, cwd: flowRoot(), env: args.env });
-  const help = run.passed ? [] : ['Read the failure screenshot, fix that one step, then run again'];
+  const shot = run.flows.some((f) => f.failure?.screenshot);
+  const help = run.passed ? [] : [`${shot ? 'Read the failure screenshot, then fix' : 'Fix'} the failing step and run again`];
   return result(run, help);
 }
 

@@ -493,7 +493,7 @@ export async function poolStatus(config) {
     const settings = config?.pool ?? mergeConfig();
     const reaped = await reapLocked(pool, sims, settings);
     savePool(pool);
-    const statuses = await statusesFor(pool, sims, settings);
+    const statuses = await statusesFor(pool, await listSims(), settings);
     const slots = pool.slots.map((s) => {
       const st = statuses.get(s.id);
       return {
